@@ -23,7 +23,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Get Ashita v4 SDK headers
         shell: pwsh
@@ -46,7 +46,7 @@ jobs:
           $h = (Get-FileHash helper/build/Release/ZMHelper.dll -Algorithm SHA256).Hash.ToLower()
           "ZMHelper.dll SHA-256: $h" | Tee-Object -FilePath helper/build/Release/ZMHelper.dll.sha256.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ZMHelper-dll
           path: |
