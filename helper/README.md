@@ -1,6 +1,6 @@
 # ZMHelper — ZoneMusic engine-music sentinel
 
-Ashita v4 plugin, version 1.1. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
+Ashita v4 plugin, version 1.2. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
 
 ## What it does
 
@@ -10,6 +10,8 @@ FFXI cutscene scores can be started by client-side event scripts with no network
 <Ashita>\addons\zonemusic\engine_music.signal
 format: "<counter> <music_id> <tickcount>"
 ```
+
+On VanaCore the file goes in `<VanaCore>\addons\ashita\zonemusic\` instead. At load, ZMHelper uses the first of these folders that exists: `addons\ashita\zonemusic`, `addons\vanacore\zonemusic`, `addons\zonemusic`. It then writes a ready line (`0 -1 <tick>`) so ZoneMusic can see it is running before any music opens.
 
 ZoneMusic polls that file; a counter change means "the client just started track X", and ZoneMusic hands audio back to the game.
 
@@ -27,6 +29,8 @@ Requires Visual Studio with MSVC C++20 and CMake supporting your Visual Studio g
 cmake -B build -A Win32 -DASHITA_SDK_DIR="<Ashita>/plugins/sdk"
 cmake --build build --config Release
 ```
+
+GitHub Actions also builds it on every helper change (see `.github/workflows/build-zmhelper.yml`); the DLL is attached to each run and to tagged releases.
 
 Output: `build/Release/ZMHelper.dll`. Copy it to `<Ashita>/plugins/` and load it with `/load zmhelper` (add that line to your boot script to keep it permanent).
 

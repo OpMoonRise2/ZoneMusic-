@@ -1,6 +1,6 @@
 addon.name      = 'ZoneMusic';
 addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.2';
+addon.version   = '2.0.3';
 addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
 addon.link      = '';
 
@@ -204,6 +204,26 @@ function jukebox.sounds_dir()
     end
     jukebox.sounds_cache = found;
     return found;
+end
+
+-- Where ZMHelper may write engine_music.signal, most likely first: the
+-- addon's own folder (covers VanaCore's addons\ashita\zonemusic\ and
+-- renamed folders), then the standard Ashita addons\zonemusic\.
+function jukebox.signal_candidates()
+    local list, seen = {}, {};
+    local function add(p)
+        p = p:gsub('/', '\\'):gsub('\\+', '\\');
+        local key = p:lower();
+        if (not seen[key]) then seen[key] = true; list[#list + 1] = p; end
+    end
+    if (addon ~= nil and type(addon.path) == 'string' and addon.path ~= '') then
+        local base = addon.path:gsub('/', '\\'):gsub('[^\\]+%.lua$', ''):gsub('\\+$', '');
+        add(base .. '\\engine_music.signal');
+    end
+    pcall(function()
+        add(AshitaCore:GetInstallPath() .. '\\addons\\zonemusic\\engine_music.signal');
+    end);
+    return list;
 end
 
 -- Log an error the first time a part of the addon fails, and tell the player
@@ -635,7 +655,8 @@ local engine_signal = {
     present = false,     -- helper detected (signal file readable)
     last_counter = nil,  -- last seen counter (nil until baseline read)
     last_poll = 0,       -- os.clock() of last poll
-    path = nil,          -- resolved on first poll
+    path = nil,          -- resolved once a candidate file exists
+    next_scan = 0,       -- os.clock() of the next path scan while unresolved
     last_resilence = -1e9, -- os.clock() of last covered-track re-silence
     resilence_interval = 2.0, -- min seconds between covered-track re-silences
 };
@@ -3238,11 +3259,20 @@ local function poll_engine_signal()
     engine_signal.last_poll = now;
 
     if (engine_signal.path == nil) then
-        local ok, p = pcall(function()
-            return AshitaCore:GetInstallPath() .. '\\addons\\zonemusic\\engine_music.signal';
-        end);
-        if (not ok or p == nil) then return; end
-        engine_signal.path = p;
+        -- VanaCore keeps Ashita addons in addons\ashita\zonemusic\, not
+        -- addons\zonemusic\, so try the addon's own folder first, then the
+        -- standard Ashita location. Rescan every 2s until one exists.
+        if (now < engine_signal.next_scan) then return; end
+        engine_signal.next_scan = now + 2.0;
+        for _, p in ipairs(jukebox.signal_candidates()) do
+            local probe = io.open(p, 'r');
+            if (probe ~= nil) then
+                probe:close();
+                engine_signal.path = p;
+                break;
+            end
+        end
+        if (engine_signal.path == nil) then return; end
     end
 
     local f = io.open(engine_signal.path, 'r');
@@ -3257,6 +3287,13 @@ local function poll_engine_signal()
     music_id = tonumber(music_id) or -1;
 
     engine_signal.present = true;
+
+    -- ZMHelper 1.2 writes '<n> -1 <tick>' when it loads, before any music
+    -- opens. It only proves the helper is running; never hand off for it.
+    if (music_id == -1) then
+        engine_signal.last_counter = counter;
+        return;
+    end
 
     if (engine_signal.last_counter == nil) then
         -- First read after load: baseline only. The file may hold a stale
@@ -5426,6 +5463,13 @@ function jukebox.run_doctor()
 
     local helper, pivot = nil, nil;
     pcall(function() helper = AshitaCore:GetPluginManager():IsLoaded('ZMHelper'); end);
+    -- VanaCore's Ashita layer answers IsLoaded() false for real plugins.
+    -- A signal file that ZMHelper has written proves it is running.
+    local helper_via_signal = false;
+    if (helper ~= true and engine_signal.present) then
+        helper = true;
+        helper_via_signal = true;
+    end
     pcall(function() pivot = AshitaCore:GetPolPluginManager():IsLoaded('pivot'); end);
     local env = {
         version = addon.version,
@@ -5436,6 +5480,7 @@ function jukebox.run_doctor()
         mci_error = jukebox.mci_error,
         ui_error = zm_ui.load_error,
         helper_loaded = helper,
+        helper_via_signal = helper_via_signal,
         pivot_loaded = pivot,
         settings_repairs = jukebox.settings_repairs,
         errors = jukebox.errors,
