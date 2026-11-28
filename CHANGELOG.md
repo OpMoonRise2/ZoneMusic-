@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.3 — 2026-11-27
+
+VanaCore (CatsEyeXI) support. Fixes issue #1: cutscene music playing over field music, Home Point menus pausing the music, and `/zm doctor` saying ZMHelper is missing.
+
+- ZMHelper 1.2 writes `engine_music.signal` into the folder ZoneMusic is actually in. VanaCore keeps Ashita addons in `addons\ashita\zonemusic\`, so 1.1 was writing to a folder that did not exist.
+- ZMHelper 1.2 writes a ready line when it loads, and logs the signal path it chose (or a write failure) to the log and chat.
+- ZoneMusic looks for the signal file in its own folder first, then the standard Ashita folder, and ignores the ready line for cutscene handoff.
+- `/zm doctor` treats a signal file written by ZMHelper as proof it is running, since VanaCore answers `IsLoaded('ZMHelper')` false.
+- The missing-helper fix text now covers VanaCore's `plugins\ashita\` folder and `/plugin load ZMHelper ashita`.
+- README: VanaCore install steps.
+- GitHub Actions builds `ZMHelper.dll` with MSVC and publishes tagged releases.
+
 ## Helper source — 2026-10-20
 
 - Published the complete ZMHelper 1.1 build source in `helper/` (CMake project, vendored Microsoft Detours under MIT; Ashita SDK headers come from your Ashita install).

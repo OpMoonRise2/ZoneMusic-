@@ -1,5 +1,5 @@
 /*
- * ZMHelper v1.1 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
+ * ZMHelper v1.2 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
  *
  * PROBLEM THIS SOLVES:
  *   FFXI cutscene scores can be started by CLIENT-SIDE event scripts with
@@ -25,6 +25,14 @@
  *      exported fopen_s / _fsopen / fopen it finds, plus kernel32's
  *      CreateFileA, and prints exactly what it hooked to the chat log so
  *      a miss is visible instead of silent.
+ *
+ * v1.2 (VanaCore / CatsEyeXI):
+ *   VanaCore keeps Ashita addons in <install>\addons\ashita\zonemusic\,
+ *   and its path redirect only covers its own Lua io calls, so v1.1 wrote
+ *   to a folder that did not exist and ZoneMusic never saw a signal. v1.2
+ *   checks the known addon folders at load, uses the first that exists,
+ *   and writes a "<n> -1 <tick>" ready line right away so ZoneMusic can
+ *   tell the helper is running before the first track opens.
  *
  * Hook layer reference: XIPivot (Redirector.cpp) — fopen_s detour and
  * "\\win\\music\\" path handling for its sound overlays.
@@ -97,6 +105,63 @@ static int music_id_from_path(const char* p)
     return (digits > 0) ? id : -2;
 }
 
+/* Pick the folder ZoneMusic actually lives in. Order: VanaCore's Ashita
+ * addon folder, a VanaCore-native folder, then standard Ashita. Falls back
+ * to standard Ashita when none exists yet. */
+static void resolve_signal_path(const char* installPath)
+{
+    char base[MAX_PATH] = { 0 };
+    strncpy_s(base, sizeof(base), installPath != nullptr ? installPath : "", _TRUNCATE);
+    size_t n = strlen(base);
+    while (n > 0 && (base[n - 1] == '\\' || base[n - 1] == '/'))
+        base[--n] = '\0';
+
+    const char* subdirs[] = {
+        "addons\\ashita\\zonemusic",
+        "addons\\vanacore\\zonemusic",
+        "addons\\zonemusic",
+    };
+
+    for (const char* sub : subdirs)
+    {
+        char dir[MAX_PATH];
+        _snprintf_s(dir, sizeof(dir), _TRUNCATE, "%s\\%s", base, sub);
+        const DWORD attr = GetFileAttributesA(dir);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        {
+            _snprintf_s(g_signalPath, sizeof(g_signalPath), _TRUNCATE,
+                        "%s\\engine_music.signal", dir);
+            return;
+        }
+    }
+
+    _snprintf_s(g_signalPath, sizeof(g_signalPath), _TRUNCATE,
+                "%s\\addons\\zonemusic\\engine_music.signal", base);
+}
+
+/* Returns true when the file was written. */
+static bool write_signal_line(LONG counter, int musicId)
+{
+    HANDLE h = g_realCreateFileA(g_signalPath, GENERIC_WRITE, FILE_SHARE_READ,
+                                 nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+
+    bool ok = false;
+    char buf[64];
+    const int blen = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                                 "%ld %d %lu\n", counter, musicId,
+                                 static_cast<unsigned long>(GetTickCount()));
+    if (blen > 0)
+    {
+        DWORD written = 0;
+        ok = WriteFile(h, buf, static_cast<DWORD>(blen), &written, nullptr) != FALSE
+             && written == static_cast<DWORD>(blen);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
 static void write_signal(int musicId)
 {
     if (g_signalPath[0] == '\0' || !g_lockInit || g_realCreateFileA == nullptr)
@@ -105,22 +170,7 @@ static void write_signal(int musicId)
     EnterCriticalSection(&g_lock);
 
     const LONG n = InterlockedIncrement(&g_counter);
-
-    HANDLE h = g_realCreateFileA(g_signalPath, GENERIC_WRITE, FILE_SHARE_READ,
-                                 nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        char buf[64];
-        const int blen = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                                     "%ld %d %lu\n", n, musicId,
-                                     static_cast<unsigned long>(GetTickCount()));
-        if (blen > 0)
-        {
-            DWORD written = 0;
-            WriteFile(h, buf, static_cast<DWORD>(blen), &written, nullptr);
-        }
-        CloseHandle(h);
-    }
+    write_signal_line(n, musicId);
 
     LeaveCriticalSection(&g_lock);
 }
@@ -251,7 +301,7 @@ public:
     const char* GetAuthor(void) const override      { return "MoonRise"; }
     const char* GetDescription(void) const override { return "ZoneMusic engine-music sentinel: reports every music track the FFXI client starts (including client-side cutscene scores) via a signal file."; }
     const char* GetLink(void) const override        { return "https://github.com/MoonRise"; }
-    double      GetVersion(void) const override     { return 1.1; }
+    double      GetVersion(void) const override     { return 1.2; }
 
     uint32_t GetFlags(void) const override
     {
@@ -269,9 +319,7 @@ public:
         InitializeCriticalSection(&g_lock);
         g_lockInit = true;
 
-        _snprintf_s(g_signalPath, sizeof(g_signalPath), _TRUNCATE,
-                    "%s\\addons\\zonemusic\\engine_music.signal",
-                    core->GetInstallPath());
+        resolve_signal_path(core->GetInstallPath());
 
         /* resolve kernel32 CreateFileA canonically */
         HMODULE k32 = GetModuleHandleA("kernel32.dll");
@@ -280,6 +328,10 @@ public:
             g_realCreateFileA = (pFnCreateFileA)GetProcAddress(k32, "CreateFileA");
             g_createfile_real = g_realCreateFileA;
         }
+
+        /* ready line: counter 0, music -1. ZoneMusic ignores it for
+         * handoff but uses it to confirm the helper is running. */
+        const bool signalOk = (g_realCreateFileA != nullptr) && write_signal_line(0, -1);
 
         /* collect fopen_s / _fsopen / fopen from every loaded CRT flavor —
          * the game's music streamer uses ONE of these; we take them all so
@@ -333,8 +385,9 @@ public:
         g_hooked = (DetourTransactionCommit() == NO_ERROR);
 
         _snprintf_s(m_report, sizeof(m_report), _TRUNCATE,
-                    "ZMHelper v1.1 %s — hooked: kernel32:CreateFileA %s",
+                    "ZMHelper v1.2 %s — signal: %s (%s) — hooked: kernel32:CreateFileA %s",
                     g_hooked ? "active" : "FAILED TO ATTACH",
+                    g_signalPath, signalOk ? "ok" : "WRITE FAILED",
                     found[0] ? found : "(no CRT stdio exports found!)");
 
         if (logger != nullptr)
@@ -344,6 +397,9 @@ public:
             m_core->GetChatManager()->Writef(0, false, "ZMHelper: %s",
                 g_hooked ? "Ready. Cutscene music will now play correctly."
                          : "Failed to start. Cutscene music fix is NOT active.");
+        if (!signalOk && m_core->GetChatManager() != nullptr)
+            m_core->GetChatManager()->Writef(0, false,
+                "ZMHelper: could not write %s. Is ZoneMusic installed next to it?", g_signalPath);
 
         return g_hooked;
     }

@@ -100,9 +100,10 @@ local function check_install(env, report)
     if (env.helper_loaded == false) then
         add(report, 'warn', 'ZMHelper plugin is not running',
             'Without it, cutscene music is detected by a slower fallback, so some cutscenes can briefly play on top of ZoneMusic.',
-            'Type /load ZMHelper, and add that line to your Ashita boot script so it loads every time.');
+            'Put ZMHelper.dll in your Ashita plugins folder (on VanaCore: plugins\\ashita\\), type /load ZMHelper (on VanaCore: /plugin load ZMHelper ashita), and add that line to your boot script so it loads every time.');
     elseif (env.helper_loaded == true) then
-        add(report, 'ok', 'ZMHelper plugin is running', nil, nil);
+        add(report, 'ok', 'ZMHelper plugin is running',
+            env.helper_via_signal and 'Detected through engine_music.signal.' or nil, nil);
     end
 
     -- Audio device: open (never play) one real file.

@@ -1,0 +1,78 @@
+name: Build ZMHelper
+
+# Builds ZMHelper.dll (Win32 Release) with MSVC on every change to the helper
+# source. Pushing a tag like v2.0.3 also packages the addon ZIP and publishes
+# a GitHub Release with it.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "helper/**"
+      - ".github/workflows/build-zmhelper.yml"
+  pull_request:
+    paths:
+      - "helper/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get Ashita v4 SDK headers
+        shell: pwsh
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/AshitaXI/Ashita-v4beta ashita
+          git -C ashita sparse-checkout set plugins/sdk
+          if (-not (Test-Path ashita/plugins/sdk/Ashita.h)) { throw "Ashita.h not found" }
+
+      - name: Configure (Win32)
+        shell: pwsh
+        run: cmake -S helper -B helper/build -A Win32 "-DASHITA_SDK_DIR=$PWD/ashita/plugins/sdk"
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build helper/build --config Release
+
+      - name: Hash
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash helper/build/Release/ZMHelper.dll -Algorithm SHA256).Hash.ToLower()
+          "ZMHelper.dll SHA-256: $h" | Tee-Object -FilePath helper/build/Release/ZMHelper.dll.sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZMHelper-dll
+          path: |
+            helper/build/Release/ZMHelper.dll
+            helper/build/Release/ZMHelper.dll.sha256.txt
+
+      - name: Package addon ZIP
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          # Same layout as earlier releases: extract into the Ashita folder.
+          $addon = "stage/addons/zonemusic"
+          New-Item -ItemType Directory -Force $addon, "$addon/helper", "stage/plugins" | Out-Null
+          Copy-Item zonemusic.lua, zm_doctor.lua, zm_ui.lua, zm_shadow.lua, README.md, CHANGELOG.md, COMPLIANCE.md, MAINTENANCE.md $addon
+          Copy-Item helper/README.md, helper/CMakeLists.txt "$addon/helper"
+          Copy-Item helper/src -Destination "$addon/helper/src" -Recurse
+          Copy-Item helper/deps -Destination "$addon/helper/deps" -Recurse
+          Copy-Item helper/build/Release/ZMHelper.dll stage/plugins/ZMHelper.dll
+          Compress-Archive -Path stage/addons, stage/plugins -DestinationPath "ZoneMusic-$ver-addon.zip"
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          gh release create "${{ github.ref_name }}" "ZoneMusic-$ver-addon.zip" helper/build/Release/ZMHelper.dll --title "ZoneMusic $ver" --notes-file .github/release-notes.md
