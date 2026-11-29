@@ -81,3 +81,9 @@ If phase two is missing, phase one continues. With both new tracks absent, exist
 The author confirmed the final encounter behavior in live testing on 2026-10-18, including the teleport-exit fix. Automated regressions exercise selection, phase changes, native packet/helper handovers, reload recovery and intro replay. Run `python tests/test_shadow_music.py` with a Lua interpreter available (or set `LUA` to its path). These checks do not replace live testing of every zone or cutscene.
 
 Character configuration, runtime signals, debug captures and backups are excluded from releases. The existing `ZMHelper.dll` is accompanied by source in [helper/](helper/README.md). Binary-to-source correspondence has not been independently verified; see [COMPLIANCE.md](COMPLIANCE.md). See [CHANGELOG.md](CHANGELOG.md) for release changes and [MAINTENANCE.md](MAINTENANCE.md) for project state.
+
+## Credits
+
+- **Tsukasa** found why cutscene music didn't switch to the event track on VanaCore (CatsEyeXI), wrote the fix, and tested it in game. The ZMHelper `CreateFileW` hook and read-access fix and the cutscene music restore fix in 2.0.4 are his work.
+- **Shomachan** reported the VanaCore issues that led to 2.0.3 ([issue #1](https://github.com/OpMoonRise2/ZoneMusic-/issues/1)).
+- ZMHelper's hook layer follows XIPivot by Renee Koecher. Microsoft Detours is used under the MIT license. See [helper/README.md](helper/README.md).
