@@ -35,11 +35,33 @@ local C = {
     frame   = { 0.000, 0.000, 0.000, 0.35 },
 };
 
-local HEADER_H = 40;
-local FOOTER_H = 88;
-local LIST_W   = 320;
-local NAV_W    = 190;
-local BOTTOM_GAP = 14;  -- breathing room above the footer in every pane
+-- Window size. S is the player's text size setting (1.0 = 100%); every
+-- pixel measurement in this file goes through px() so the rows, cards and
+-- panels grow with the text instead of the text spilling out of them.
+local S = 1.0;
+local function px(n) return n * S; end
+
+-- Layout sizes at 100%; apply_scale() recomputes the live values.
+local BASE = { header = 40, footer = 88, list = 320, nav = 190, gap = 14 };
+local HEADER_H, FOOTER_H, LIST_W, NAV_W, BOTTOM_GAP;  -- BOTTOM_GAP: room above the footer in every pane
+
+local function apply_scale(scale)
+    S = scale;
+    HEADER_H   = px(BASE.header);
+    FOOTER_H   = px(BASE.footer);
+    LIST_W     = px(BASE.list);
+    NAV_W      = px(BASE.nav);
+    BOTTOM_GAP = px(BASE.gap);
+end
+apply_scale(1.0);
+
+-- ImGui scales text per window, and child panels are windows of their own,
+-- so the scale is set on the main window and again on every child.
+local fonts_scaled = false;  -- false if this ImGui build can't scale fonts
+local function scale_fonts()
+    fonts_scaled = (imgui.SetWindowFontScale ~= nil)
+        and pcall(imgui.SetWindowFontScale, S) or false;
+end
 
 local TABS = { 'Zones', 'Bosses', 'Events', 'Cutscenes', 'Settings' };
 local REVIEW_TAB = 5;  -- zero-based; only shown while review.lua exists
@@ -56,6 +78,30 @@ local TRACK_KINDS = {
 -- instead of tripping an assert and taking the client down with it.
 local open_children = 0;
 local error_reported = false;
+
+-- Japanese font for Japanese zone names. The default window font has no
+-- Japanese characters, so the window loads one Windows already has. Tried
+-- once; if this ImGui build can't load fonts or none is found, the addon
+-- keeps English names instead.
+local JP_FONT_FILES = { 'YuGothM.ttc', 'YuGothR.ttc', 'meiryo.ttc', 'msgothic.ttc' };
+local jp_font = { tried = false, font = nil, ready = false };
+
+local function load_japanese_font()
+    jp_font.tried = true;
+    if (imgui.AddFontFromFileTTF == nil) then return; end
+    local dir = (os.getenv('WINDIR') or 'C:\\Windows') .. '\\Fonts\\';
+    for _, file in ipairs(JP_FONT_FILES) do
+        local f = io.open(dir .. file, 'rb');
+        if (f ~= nil) then
+            f:close();
+            local ok, font = pcall(imgui.AddFontFromFileTTF, dir .. file, 18);
+            if (ok and font ~= nil) then
+                jp_font.font = font;
+                return;
+            end
+        end
+    end
+end
 
 -- Draw-list colors are packed ABGR. Prefer the binding's GetColorU32 (it
 -- honors the global style alpha); if this build rejects a table argument,
@@ -88,6 +134,7 @@ local function begin_child(id, w, h, padding)
     imgui.BeginChild(id, { w, h }, ImGuiChildFlags_AlwaysUseWindowPadding or 0);
     imgui.PopStyleVar(1);
     open_children = open_children + 1;
+    scale_fonts();
 end
 
 local function end_child()
@@ -95,14 +142,18 @@ local function end_child()
     open_children = open_children - 1;
 end
 
+-- Current text size in pixels, already including the size setting.
 local function font_size()
     local ok, size = pcall(imgui.GetFontSize);
-    return (ok and size) or 13;
+    size = (ok and size) or 13;
+    if (not fonts_scaled) then size = size * S; end
+    return size;
 end
 
 -- Text on the draw list at an arbitrary pixel size; falls back to the
 -- default size where the sized AddText overload is missing.
 local function text_at(dl, x, y, color, text, size)
+    size = size or (not fonts_scaled and font_size() or nil);
     if (size ~= nil) then
         local ok = pcall(function()
             dl:AddText(imgui.GetFont(), size, { x, y }, color, text);
@@ -114,6 +165,7 @@ end
 
 local function text_width(text, size)
     local w = imgui.CalcTextSize(text);
+    if (not fonts_scaled) then w = w * S; end
     if (size ~= nil) then
         return w * size / font_size();
     end
@@ -178,13 +230,13 @@ end
 -- Pill switch. Returns true when clicked.
 local function switch(id, on)
     local x, y = imgui.GetCursorScreenPos();
-    local clicked = imgui.InvisibleButton(id, { 38, 20 });
+    local clicked = imgui.InvisibleButton(id, { px(38), px(20) });
     local hovered = imgui.IsItemHovered();
     local dl = imgui.GetWindowDrawList();
-    dl:AddRectFilled({ x, y }, { x + 38, y + 20 },
-        on and u32({ 0.184, 0.435, 0.525, 1 }) or u32(C.track), 10);
-    local knob_x = on and (x + 29) or (x + 10);
-    dl:AddCircleFilled({ knob_x, y + 10 }, 7,
+    dl:AddRectFilled({ x, y }, { x + px(38), y + px(20) },
+        on and u32({ 0.184, 0.435, 0.525, 1 }) or u32(C.track), px(10));
+    local knob_x = on and (x + px(29)) or (x + px(10));
+    dl:AddCircleFilled({ knob_x, y + px(10) }, px(7),
         on and u32({ 0.741, 0.941, 1.0, 1 }) or u32(C.muted), 16);
     return clicked;
 end
@@ -207,22 +259,22 @@ local function track_card(ctx, id, w, h, kind_label, title, sub, file, missing_t
         playing and u32(C.cyan) or ((hovered and not missing) and u32(C.edge_hi) or u32(C.edge)), 3);
 
     local cy = y + h * 0.5;
-    dl:AddCircle({ x + 26, cy }, 16, u32(C.gold, alpha), 24, 1.0);
-    glyph(dl, sounding and 'pause' or 'play', x + 26, cy, 16, u32(C.gold, alpha));
+    dl:AddCircle({ x + px(26), cy }, px(16), u32(C.gold, alpha), 24, 1.0);
+    glyph(dl, sounding and 'pause' or 'play', x + px(26), cy, px(16), u32(C.gold, alpha));
 
-    local tx = x + 52;
+    local tx = x + px(52);
     if (kind_label ~= nil) then
-        text_at(dl, tx, cy - 17, u32(C.gold, alpha), string.upper(kind_label), font_size() * 0.85);
-        text_at(dl, tx, cy + 1, u32(C.muted, alpha), missing and (missing_text or 'No file') or title);
+        text_at(dl, tx, cy - px(17), u32(C.gold, alpha), string.upper(kind_label), font_size() * 0.85);
+        text_at(dl, tx, cy + px(1), u32(C.muted, alpha), missing and (missing_text or 'No file') or title);
     else
-        text_at(dl, tx, cy - 17, u32(C.ivory, alpha), title);
-        text_at(dl, tx, cy + 1, u32(C.muted, alpha), sub or '');
+        text_at(dl, tx, cy - px(17), u32(C.ivory, alpha), title);
+        text_at(dl, tx, cy + px(1), u32(C.muted, alpha), sub or '');
     end
 
     if (playing) then
         local t = jb.paused and 'PAUSED'
             or string.format('%s / %s', fmt_time(jb.position_ms()), fmt_time(jb.length_ms));
-        text_at(dl, x + w - 12 - text_width(t), cy - 7, u32(C.cyan), t);
+        text_at(dl, x + w - px(12) - text_width(t), cy - px(7), u32(C.cyan), t);
     end
 
     return clicked and not missing, playing;
@@ -233,7 +285,7 @@ local function section_rule(dl, x, y, w, label)
     local text = string.upper(label);
     text_at(dl, x, y, u32(C.gold), text, size);
     local tw = text_width(text, size);
-    fade_line(dl, x + tw + 8, y + size * 0.55, x + w, C.gold, 1);
+    fade_line(dl, x + tw + px(8), y + size * 0.55, x + w, C.gold, 1);
 end
 
 ------------------------------------------------------------
@@ -246,30 +298,30 @@ local function draw_header(ctx, wx, wy, ww)
         u32(C.gold, 0.22), u32(C.gold, 0.0), u32(C.gold, 0.0), u32(C.gold, 0.22));
     dl:AddLine({ wx, wy + HEADER_H }, { wx + ww, wy + HEADER_H }, u32(C.gold, 0.4), 1);
     local title = 'Z O N E M U S I C';
-    text_at(dl, wx + 16, wy + 11, u32(C.title), title, font_size() * 1.15);
+    text_at(dl, wx + px(16), wy + px(11), u32(C.title), title, font_size() * 1.15);
 
     -- Master switch next to the title: one click turns the whole addon off
     -- (game music everywhere) or back on, from any tab.
     local enabled = ctx.live().enabled;
-    local sx = wx + 16 + text_width(title, font_size() * 1.15) + 18;
-    imgui.SetCursorScreenPos({ sx, wy + 10 });
+    local sx = wx + px(16) + text_width(title, font_size() * 1.15) + px(18);
+    imgui.SetCursorScreenPos({ sx, wy + px(10) });
     if (switch('##zm_master', enabled)) then
         ctx.set_addon_enabled(not enabled);
     end
     tooltip(enabled and 'ZoneMusic is on. Click to turn it off everywhere (game music plays).'
         or 'ZoneMusic is off everywhere. Click to turn it back on.');
-    text_at(dl, sx + 46, wy + 14, enabled and u32(C.cyan) or u32(C.coral), enabled and 'ON' or 'OFF', font_size() * 0.85);
+    text_at(dl, sx + px(46), wy + px(14), enabled and u32(C.cyan) or u32(C.coral), enabled and 'ON' or 'OFF', font_size() * 0.85);
 
     -- Close button, far right.
-    local cx = wx + ww - 34;
-    imgui.SetCursorScreenPos({ cx, wy + 8 });
-    if (imgui.InvisibleButton('##zm_close', { 24, 24 })) then
+    local cx = wx + ww - px(34);
+    imgui.SetCursorScreenPos({ cx, wy + px(8) });
+    if (imgui.InvisibleButton('##zm_close', { px(24), px(24) })) then
         gs.is_open[1] = false;
     end
     local close_hover = imgui.IsItemHovered();
     local col = close_hover and u32(C.ivory) or u32(C.muted);
-    dl:AddLine({ cx + 7, wy + 15 }, { cx + 17, wy + 25 }, col, 1.5);
-    dl:AddLine({ cx + 17, wy + 15 }, { cx + 7, wy + 25 }, col, 1.5);
+    dl:AddLine({ cx + px(7), wy + px(15) }, { cx + px(17), wy + px(25) }, col, 1.5);
+    dl:AddLine({ cx + px(17), wy + px(15) }, { cx + px(7), wy + px(25) }, col, 1.5);
 
     -- Tabs, laid out right-to-left from the close button. The Review tab
     -- exists only while a review list (review.lua) is installed.
@@ -278,21 +330,21 @@ local function draw_header(ctx, wx, wy, ww)
     if (catalog.review ~= nil and #catalog.review > 0) then
         tabs = { TABS[1], TABS[2], TABS[3], TABS[4], TABS[5], 'Review' };
     end
-    local x = cx - 12;
+    local x = cx - px(12);
     for i = #tabs, 1, -1 do
         local label = tabs[i];
-        local tw = text_width(label) + 22;
+        local tw = text_width(label) + px(22);
         x = x - tw;
-        imgui.SetCursorScreenPos({ x, wy + 6 });
-        if (imgui.InvisibleButton('##zm_tab' .. i, { tw, HEADER_H - 8 })) then
+        imgui.SetCursorScreenPos({ x, wy + px(6) });
+        if (imgui.InvisibleButton('##zm_tab' .. i, { tw, HEADER_H - px(8) })) then
             gs.ui_tab = i - 1;
         end
         local hovered = imgui.IsItemHovered();
         local active = (gs.ui_tab == i - 1);
-        text_at(dl, x + 11, wy + 13,
+        text_at(dl, x + px(11), wy + px(13),
             active and u32(C.ivory) or (hovered and u32(C.text) or u32(C.muted)), label);
         if (active) then
-            dl:AddRectFilled({ x + 6, wy + HEADER_H - 3 }, { x + tw - 6, wy + HEADER_H - 1 }, u32(C.cyan));
+            dl:AddRectFilled({ x + px(6), wy + HEADER_H - px(3) }, { x + tw - px(6), wy + HEADER_H - px(1) }, u32(C.cyan));
         end
     end
 end
@@ -361,32 +413,32 @@ end
 -- searching, since a search always shows every expansion's matches).
 local function expansion_header(gs, key, title, count, searching, w)
     local x, y = imgui.GetCursorScreenPos();
-    local h = 30;
+    local h = px(30);
     local clicked = imgui.InvisibleButton('##zm_exp_' .. key, { w, h });
     local hovered = imgui.IsItemHovered();
     local dl = imgui.GetWindowDrawList();
     local open = searching or not gs.ui_collapsed[key];
     local glow = hovered and 0.22 or 0.12;
-    dl:AddRectFilledMultiColor({ x, y + 2 }, { x + w, y + h - 2 },
+    dl:AddRectFilledMultiColor({ x, y + px(2) }, { x + w, y + h - px(2) },
         u32(C.gold, glow), u32(C.gold, 0.0), u32(C.gold, 0.0), u32(C.gold, glow));
-    dl:AddLine({ x, y + h - 2 }, { x + w, y + h - 2 }, u32(C.gold, 0.35), 1);
+    dl:AddLine({ x, y + h - px(2) }, { x + w, y + h - px(2) }, u32(C.gold, 0.35), 1);
     -- Disclosure triangle: pointing right = collapsed, down = open.
-    local cx, cy = x + 10, y + h / 2;
+    local cx, cy = x + px(10), y + h / 2;
     local col = u32(C.gold, searching and 0.4 or 1.0);
     if (open) then
-        dl:AddTriangleFilled({ cx - 4, cy - 2 }, { cx + 4, cy - 2 }, { cx, cy + 3 }, col);
+        dl:AddTriangleFilled({ cx - px(4), cy - px(2) }, { cx + px(4), cy - px(2) }, { cx, cy + px(3) }, col);
     else
-        dl:AddTriangleFilled({ cx - 2, cy - 4 }, { cx - 2, cy + 4 }, { cx + 3, cy }, col);
+        dl:AddTriangleFilled({ cx - px(2), cy - px(4) }, { cx - px(2), cy + px(4) }, { cx + px(3), cy }, col);
     end
     local count_text = tostring(count);
-    text_at(dl, x + w - 8 - text_width(count_text), y + 8, u32(C.muted), count_text);
-    text_at(dl, x + 22, y + 7, u32(C.title), fit_text(title, w - 40 - text_width(count_text)));
+    text_at(dl, x + w - px(8) - text_width(count_text), y + px(8), u32(C.muted), count_text);
+    text_at(dl, x + px(22), y + px(7), u32(C.title), fit_text(title, w - px(40) - text_width(count_text)));
     return clicked and not searching;
 end
 
 local function draw_zone_list(ctx, catalog, h)
     local gs = ctx.gui_state;
-    begin_child('##zm_list', LIST_W, h, { 10, 10 });
+    begin_child('##zm_list', LIST_W, h, { px(10), px(10) });
 
     imgui.SetNextItemWidth(-1);
     if (imgui.InputTextWithHint ~= nil) then
@@ -397,7 +449,7 @@ local function draw_zone_list(ctx, catalog, h)
     imgui.Spacing();
 
     local _, list_h = imgui.GetContentRegionAvail();
-    begin_child('##zm_list_scroll', 0, math.max(40, list_h - BOTTOM_GAP), { 0, 0 });
+    begin_child('##zm_list_scroll', 0, math.max(px(40), list_h - BOTTOM_GAP), { 0, 0 });
     local needle = string.lower(gs.ui_search[1] or '');
     local here = ctx.canonical_zone(ctx.current_zone());
     local dl = imgui.GetWindowDrawList();
@@ -415,7 +467,7 @@ local function draw_zone_list(ctx, catalog, h)
         local w = imgui.GetContentRegionAvail();
         if (zone.expansion ~= last_expansion and (counts[zone.expansion] or 0) > 0) then
             last_expansion, last_area = zone.expansion, nil;
-            if (last_expansion ~= catalog.zones[1].expansion) then imgui.Dummy({ 0, 4 }); end
+            if (last_expansion ~= catalog.zones[1].expansion) then imgui.Dummy({ 0, px(4) }); end
             if (expansion_header(gs, zone.expansion, zone.expansion_title, counts[zone.expansion], needle ~= '', w)) then
                 gs.ui_collapsed[zone.expansion] = not gs.ui_collapsed[zone.expansion];
             end
@@ -424,41 +476,41 @@ local function draw_zone_list(ctx, catalog, h)
             if (zone.area ~= last_area) then
                 last_area = zone.area;
                 local x, y = imgui.GetCursorScreenPos();
-                imgui.Dummy({ w, 22 });
-                section_rule(dl, x + 12, y + 8, w - 12, zone.category);
+                imgui.Dummy({ w, px(22) });
+                section_rule(dl, x + px(12), y + px(8), w - px(12), zone.category);
             end
 
             local x, y = imgui.GetCursorScreenPos();
-            if (imgui.InvisibleButton('##zm_z' .. zone.id, { w, 24 })) then
+            if (imgui.InvisibleButton('##zm_z' .. zone.id, { w, px(24) })) then
                 gs.ui_zone = zone.id;
             end
             local hovered = imgui.IsItemHovered();
             local selected = (gs.ui_zone == zone.id);
             if (selected) then
-                dl:AddRectFilledMultiColor({ x, y }, { x + w, y + 24 },
+                dl:AddRectFilledMultiColor({ x, y }, { x + w, y + px(24) },
                     u32(C.cyan, 0.25), u32(C.cyan, 0.0), u32(C.cyan, 0.0), u32(C.cyan, 0.25));
-                dl:AddRectFilled({ x, y }, { x + 2, y + 24 }, u32(C.cyan));
+                dl:AddRectFilled({ x, y }, { x + px(2), y + px(24) }, u32(C.cyan));
             elseif (hovered) then
-                dl:AddRectFilled({ x, y }, { x + w, y + 24 }, u32(C.cyan, 0.08));
+                dl:AddRectFilled({ x, y }, { x + w, y + px(24) }, u32(C.cyan, 0.08));
             end
 
             -- Right side first (id, then OFF tag or here-dot), so the name
             -- gets whatever room is left and never runs into them.
             local id_text = tostring(zone.id);
-            local right = x + w - 8;
-            text_at(dl, right - text_width(id_text), y + 5, u32(C.faint), id_text);
-            right = right - text_width(id_text) - 10;
+            local right = x + w - px(8);
+            text_at(dl, right - text_width(id_text), y + px(5), u32(C.faint), id_text);
+            right = right - text_width(id_text) - px(10);
             if (ctx.is_zone_disabled(zone.id)) then
                 local tag_w = text_width('OFF', font_size() * 0.8);
-                text_at(dl, right - tag_w, y + 7, u32(C.coral), 'OFF', font_size() * 0.8);
-                right = right - tag_w - 8;
+                text_at(dl, right - tag_w, y + px(7), u32(C.coral), 'OFF', font_size() * 0.8);
+                right = right - tag_w - px(8);
             elseif (zone.id == here) then
-                dl:AddCircleFilled({ right - 3, y + 12 }, 3, u32(C.cyan), 12);
-                right = right - 14;
+                dl:AddCircleFilled({ right - px(3), y + px(12) }, px(3), u32(C.cyan), 12);
+                right = right - px(14);
             end
-            local name_x = x + 18;
+            local name_x = x + px(18);
             local name_col = selected and u32({ 1, 1, 1, 1 }) or u32(C.text);
-            text_at(dl, name_x, y + 5, name_col, fit_text(zone.name, right - name_x));
+            text_at(dl, name_x, y + px(5), name_col, fit_text(zone.name, right - name_x));
         end
     end
     imgui.Dummy({ 0, BOTTOM_GAP });
@@ -475,22 +527,22 @@ end
 
 local function draw_note(dl, text, w)
     local x, y = imgui.GetCursorScreenPos();
-    imgui.PushTextWrapPos(x - imgui.GetWindowPos() + w - 12);
-    imgui.SetCursorScreenPos({ x + 12, y + 7 });
+    imgui.PushTextWrapPos(x - imgui.GetWindowPos() + w - px(12));
+    imgui.SetCursorScreenPos({ x + px(12), y + px(7) });
     imgui.PushStyleColor(ImGuiCol_Text, C.muted);
     imgui.TextWrapped(text);
     imgui.PopStyleColor(1);
     imgui.PopTextWrapPos();
     local _, y2 = imgui.GetCursorScreenPos();
-    dl:AddRectFilled({ x, y }, { x + w, y2 + 3 }, u32(C.gold, 0.06));
-    dl:AddRectFilled({ x, y }, { x + 2, y2 + 3 }, u32(C.gold));
-    imgui.SetCursorScreenPos({ x, y2 + 10 });
+    dl:AddRectFilled({ x, y }, { x + w, y2 + px(3) }, u32(C.gold, 0.06));
+    dl:AddRectFilled({ x, y }, { x + px(2), y2 + px(3) }, u32(C.gold));
+    imgui.SetCursorScreenPos({ x, y2 + px(10) });
 end
 
 local function draw_zone_detail(ctx, catalog, w, h)
     local gs = ctx.gui_state;
     local jb = ctx.jukebox;
-    begin_child('##zm_detail', w, h, { 22, 18 });
+    begin_child('##zm_detail', w, h, { px(22), px(18) });
     local zone = find_zone(catalog, gs.ui_zone);
     local dl = imgui.GetWindowDrawList();
     local cw = imgui.GetContentRegionAvail();
@@ -511,38 +563,38 @@ local function draw_zone_detail(ctx, catalog, w, h)
     if (not master_on) then
         local label = 'ZONEMUSIC IS OFF';
         local lw = text_width(label, font_size() * 0.85);
-        text_at(dl, x + cw - lw, y + 8, u32(C.coral), label, font_size() * 0.85);
-        reserved = lw + 24;
+        text_at(dl, x + cw - lw, y + px(8), u32(C.coral), label, font_size() * 0.85);
+        reserved = lw + px(24);
     elseif (zone.game_played) then
         local label = 'PLAYED BY THE GAME';
         local lw = text_width(label, font_size() * 0.85);
-        text_at(dl, x + cw - lw, y + 8, u32(C.cyan), label, font_size() * 0.85);
-        reserved = lw + 24;
+        text_at(dl, x + cw - lw, y + px(8), u32(C.cyan), label, font_size() * 0.85);
+        reserved = lw + px(24);
     elseif (zone.active_expansion) then
         local label = on and 'Addon music on' or 'Game music (addon off)';
         local lw = text_width(label);
-        imgui.SetCursorScreenPos({ x + cw - 38, y + 4 });
+        imgui.SetCursorScreenPos({ x + cw - px(38), y + px(4) });
         if (switch('##zm_zone_switch', on)) then
             ctx.set_zone_disabled(zone.id, on);
         end
         tooltip((zone.districts and 'Applies to every district of ' .. zone.name .. '. ' or '')
             .. 'Saved for this character.');
-        text_at(dl, x + cw - 38 - 10 - lw, y + 7, u32(C.text), label);
-        reserved = 38 + 10 + lw + 24;
+        text_at(dl, x + cw - px(38) - px(10) - lw, y + px(7), u32(C.text), label);
+        reserved = px(38) + px(10) + lw + px(24);
     else
         local label = 'NOT ACTIVE YET';
         local lw = text_width(label, font_size() * 0.85);
-        text_at(dl, x + cw - lw, y + 8, u32(C.coral), label, font_size() * 0.85);
-        reserved = lw + 24;
+        text_at(dl, x + cw - lw, y + px(8), u32(C.coral), label, font_size() * 0.85);
+        reserved = lw + px(24);
     end
 
     local here = ctx.canonical_zone(ctx.current_zone());
     local tag = (zone.id == here) and 'YOU ARE HERE' or nil;
-    local tag_w = tag and (text_width(tag, font_size() * 0.8) + 14) or 0;
+    local tag_w = tag and (text_width(tag, font_size() * 0.8) + px(14)) or 0;
     local title = fit_text(zone.name, cw - reserved - tag_w, title_size);
     text_at(dl, x, y, u32(C.title), title, title_size);
     if (tag ~= nil) then
-        text_at(dl, x + text_width(title, title_size) + 14, y + title_size * 0.45, u32(C.cyan), tag, font_size() * 0.8);
+        text_at(dl, x + text_width(title, title_size) + px(14), y + title_size * 0.45, u32(C.cyan), tag, font_size() * 0.8);
     end
 
     local ids = {};
@@ -550,13 +602,13 @@ local function draw_zone_detail(ctx, catalog, w, h)
     local sub = zone.expansion_title .. '  ·  ' .. zone.category
         .. (zone.districts and ('  ·  ' .. zone.districts) or '')
         .. '  ·  Zone ' .. table.concat(ids, ', ');
-    text_at(dl, x, y + title_size + 6, u32(C.muted), fit_text(sub, cw));
+    text_at(dl, x, y + title_size + px(6), u32(C.muted), fit_text(sub, cw));
 
-    imgui.SetCursorScreenPos({ x, y + title_size + font_size() + 22 });
+    imgui.SetCursorScreenPos({ x, y + title_size + font_size() + px(22) });
 
     -- Track cards, two per row.
-    local card_w = math.floor((cw - 10) / 2);
-    local card_h = 58;
+    local card_w = math.floor((cw - px(10)) / 2);
+    local card_h = px(58);
     local cards = zone_cards(zone);
     for i, card in ipairs(cards) do
         local file = card.file;
@@ -570,10 +622,10 @@ local function draw_zone_detail(ctx, catalog, w, h)
                 jb.play_queue(queue, queue_index(queue, file));
             end
         end
-        if (i % 2 == 1 and i < #cards) then imgui.SameLine(0, 10); else imgui.Dummy({ 0, 4 }); end
+        if (i % 2 == 1 and i < #cards) then imgui.SameLine(0, px(10)); else imgui.Dummy({ 0, px(4) }); end
     end
 
-    imgui.Dummy({ 0, 6 });
+    imgui.Dummy({ 0, px(6) });
     if (zone.game_played) then
         draw_note(dl, zone.note or 'The game plays this zone\'s music from the cover DATs.', cw);
     elseif (not master_on) then
@@ -624,17 +676,17 @@ local TAB_COPY = {
 
 local function draw_track_grid(ctx, list, extra, w, h, tab)
     local jb = ctx.jukebox;
-    begin_child('##zm_grid' .. tab, w, h, { 22, 18 });
+    begin_child('##zm_grid' .. tab, w, h, { px(22), px(18) });
     local dl = imgui.GetWindowDrawList();
     local cw = imgui.GetContentRegionAvail();
     local copy = TAB_COPY[tab];
     local x, y = imgui.GetCursorScreenPos();
     text_at(dl, x, y, u32(C.title), copy[1], font_size() * 1.5);
-    text_at(dl, x, y + font_size() * 1.5 + 6, u32(C.muted), copy[2]);
-    imgui.SetCursorScreenPos({ x, y + font_size() * 2.5 + 20 });
+    text_at(dl, x, y + font_size() * 1.5 + px(6), u32(C.muted), copy[2]);
+    imgui.SetCursorScreenPos({ x, y + font_size() * 2.5 + px(20) });
 
     local function grid(items, prefix)
-        local card_w = math.floor((cw - 10) / 2);
+        local card_w = math.floor((cw - px(10)) / 2);
         local col = 0;
         local last_group = nil;
         for i, item in ipairs(items) do
@@ -644,10 +696,10 @@ local function draw_track_grid(ctx, list, extra, w, h, tab)
                 last_group = item.group;
                 col = 0;
                 local ex, ey = imgui.GetCursorScreenPos();
-                imgui.Dummy({ cw, 28 });
-                section_rule(dl, ex, ey + 12, cw, item.group_title);
+                imgui.Dummy({ cw, px(28) });
+                section_rule(dl, ex, ey + px(12), cw, item.group_title);
             end
-            local clicked, playing = track_card(ctx, '##' .. prefix .. i, card_w, 54,
+            local clicked, playing = track_card(ctx, '##' .. prefix .. i, card_w, px(54),
                 nil, item.label, item.sub, item.file);
             if (clicked) then
                 if (playing) then
@@ -663,7 +715,7 @@ local function draw_track_grid(ctx, list, extra, w, h, tab)
             col = col + 1;
             local nxt = items[i + 1];
             local same_row_next = (nxt ~= nil and nxt.group == item.group);
-            if (col % 2 == 1 and same_row_next) then imgui.SameLine(0, 10); else imgui.Dummy({ 0, 4 }); end
+            if (col % 2 == 1 and same_row_next) then imgui.SameLine(0, px(10)); else imgui.Dummy({ 0, px(4) }); end
         end
     end
 
@@ -673,10 +725,10 @@ local function draw_track_grid(ctx, list, extra, w, h, tab)
         grid(list, 'zm_g' .. tab .. '_');
     end
     if (extra ~= nil and #extra > 0) then
-        imgui.Dummy({ 0, 8 });
+        imgui.Dummy({ 0, px(8) });
         local ex, ey = imgui.GetCursorScreenPos();
-        imgui.Dummy({ cw, 22 });
-        section_rule(dl, ex, ey + 6, cw, 'Other files');
+        imgui.Dummy({ cw, px(22) });
+        section_rule(dl, ex, ey + px(6), cw, 'Other files');
         grid(extra, 'zm_x' .. tab .. '_');
     end
     imgui.Dummy({ 0, BOTTOM_GAP });
@@ -688,28 +740,28 @@ end
 ------------------------------------------------------------
 local function nav_row(id, label, selected, w)
     local x, y = imgui.GetCursorScreenPos();
-    local clicked = imgui.InvisibleButton(id, { w, 26 });
+    local clicked = imgui.InvisibleButton(id, { w, px(26) });
     local hovered = imgui.IsItemHovered();
     local dl = imgui.GetWindowDrawList();
     if (selected) then
-        dl:AddRectFilledMultiColor({ x, y }, { x + w, y + 26 },
+        dl:AddRectFilledMultiColor({ x, y }, { x + w, y + px(26) },
             u32(C.cyan, 0.25), u32(C.cyan, 0.0), u32(C.cyan, 0.0), u32(C.cyan, 0.25));
-        dl:AddRectFilled({ x, y }, { x + 2, y + 26 }, u32(C.cyan));
+        dl:AddRectFilled({ x, y }, { x + px(2), y + px(26) }, u32(C.cyan));
     elseif (hovered) then
-        dl:AddRectFilled({ x, y }, { x + w, y + 26 }, u32(C.cyan, 0.08));
+        dl:AddRectFilled({ x, y }, { x + w, y + px(26) }, u32(C.cyan, 0.08));
     end
-    text_at(dl, x + 12, y + 6, selected and u32({ 1, 1, 1, 1 }) or u32(C.text), label);
+    text_at(dl, x + px(12), y + px(6), selected and u32({ 1, 1, 1, 1 }) or u32(C.text), label);
     return clicked;
 end
 
 local function flat_button(id, label, w, color)
     local x, y = imgui.GetCursorScreenPos();
-    local clicked = imgui.InvisibleButton(id, { w, 26 });
+    local clicked = imgui.InvisibleButton(id, { w, px(26) });
     local hovered = imgui.IsItemHovered();
     local dl = imgui.GetWindowDrawList();
-    dl:AddRectFilled({ x, y }, { x + w, y + 26 }, u32(color, hovered and 0.28 or 0.14), 2);
-    dl:AddRect({ x, y }, { x + w, y + 26 }, u32(color, hovered and 0.9 or 0.5), 2);
-    text_at(dl, x + (w - text_width(label)) / 2, y + 6, u32(C.ivory), label);
+    dl:AddRectFilled({ x, y }, { x + w, y + px(26) }, u32(color, hovered and 0.28 or 0.14), px(2));
+    dl:AddRect({ x, y }, { x + w, y + px(26) }, u32(color, hovered and 0.9 or 0.5), px(2));
+    text_at(dl, x + (w - text_width(label)) / 2, y + px(6), u32(C.ivory), label);
     return clicked;
 end
 
@@ -719,24 +771,24 @@ end
 local function dat_caution(dl, w)
     local x, y = imgui.GetCursorScreenPos();
     local wx = imgui.GetWindowPos();
-    dl:AddCircleFilled({ x + 11, y + 12 }, 10, u32(C.coral, 0.9), 20);
-    text_at(dl, x + 11 - text_width('!!') / 2, y + 5, u32(INK), '!!');
-    imgui.SetCursorScreenPos({ x + 26, y + 2 });
+    dl:AddCircleFilled({ x + px(11), y + px(12) }, px(10), u32(C.coral, 0.9), 20);
+    text_at(dl, x + px(11) - text_width('!!') / 2, y + px(5), u32(INK), '!!');
+    imgui.SetCursorScreenPos({ x + px(26), y + px(2) });
     imgui.PushTextWrapPos(x - wx + w);
     imgui.PushStyleColor(ImGuiCol_Text, C.coral);
     imgui.TextWrapped('Cover DATs installed');
     imgui.PopStyleColor(1);
     imgui.PopTextWrapPos();
     local _, ty = imgui.GetCursorScreenPos();
-    imgui.SetCursorScreenPos({ x, ty + 2 });
+    imgui.SetCursorScreenPos({ x, ty + px(2) });
     imgui.PushTextWrapPos(x - wx + w);
     imgui.PushStyleColor(ImGuiCol_Text, C.muted);
     imgui.TextWrapped('Cutscene, menu, death and chocobo covers live in the game\'s own music files (zonemusicDATS in /pivot), so they keep playing while ZoneMusic is off. For the original soundtrack everywhere, remove that overlay in /pivot and restart the game.');
     imgui.PopStyleColor(1);
     imgui.PopTextWrapPos();
     local _, y2 = imgui.GetCursorScreenPos();
-    dl:AddRect({ x - 4, y - 4 }, { x + w + 2, y2 + 4 }, u32(C.coral, 0.45), 3);
-    imgui.SetCursorScreenPos({ x, y2 + 12 });
+    dl:AddRect({ x - px(4), y - px(4) }, { x + w + px(2), y2 + px(4) }, u32(C.coral, 0.45), px(3));
+    imgui.SetCursorScreenPos({ x, y2 + px(12) });
 end
 
 -- Health page: the /zm doctor report, readable in the window. Runs the
@@ -766,12 +818,12 @@ local function draw_health(ctx, w)
         summary = string.format('%d problem(s) and %d warning(s). Each one says how to fix it.',
             report.failures, report.warnings);
     end
-    text_at(dl, x, y + font_size() * 1.5 + 6, u32(C.muted), summary);
-    imgui.SetCursorScreenPos({ x + w - 150, y });
-    if (flat_button('##zm_rerun', 'Run check again', 150, C.cyan)) then
+    text_at(dl, x, y + font_size() * 1.5 + px(6), u32(C.muted), summary);
+    imgui.SetCursorScreenPos({ x + w - px(150), y });
+    if (flat_button('##zm_rerun', 'Run check again', px(150), C.cyan)) then
         if (ctx.run_doctor ~= nil) then report = ctx.run_doctor(); end
     end
-    imgui.SetCursorScreenPos({ x, y + font_size() * 2.5 + 22 });
+    imgui.SetCursorScreenPos({ x, y + font_size() * 2.5 + px(22) });
     if (report == nil) then return; end
 
     -- Problems first, then warnings, info and passes.
@@ -789,54 +841,54 @@ local function draw_health(ctx, w)
         local item = entry.item;
         local mark = HEALTH_MARK[item.level] or HEALTH_MARK.info;
         local ix, iy = imgui.GetCursorScreenPos();
-        dl:AddCircleFilled({ ix + 11, iy + 9 }, 10, u32(mark[2], item.level == 'ok' and 0.25 or 0.9), 20);
-        text_at(dl, ix + 11 - text_width(mark[1], font_size() * 0.8) / 2, iy + 3,
+        dl:AddCircleFilled({ ix + px(11), iy + px(9) }, px(10), u32(mark[2], item.level == 'ok' and 0.25 or 0.9), 20);
+        text_at(dl, ix + px(11) - text_width(mark[1], font_size() * 0.8) / 2, iy + px(3),
             item.level == 'ok' and u32(C.cyan) or u32(INK), mark[1], font_size() * 0.8);
-        imgui.SetCursorScreenPos({ ix + 30, iy + 1 });
+        imgui.SetCursorScreenPos({ ix + px(30), iy + px(1) });
         imgui.PushTextWrapPos(ix - wx + w);
         imgui.PushStyleColor(ImGuiCol_Text, item.level == 'ok' and C.text or C.ivory);
         imgui.TextWrapped(item.title);
         imgui.PopStyleColor(1);
         if (item.detail ~= nil and item.level ~= 'ok') then
-            imgui.SetCursorScreenPos({ ix + 30, select(2, imgui.GetCursorScreenPos()) });
+            imgui.SetCursorScreenPos({ ix + px(30), select(2, imgui.GetCursorScreenPos()) });
             imgui.PushStyleColor(ImGuiCol_Text, C.muted);
             imgui.TextWrapped(item.detail);
             imgui.PopStyleColor(1);
         end
         if (item.fix ~= nil and item.level ~= 'ok') then
-            imgui.SetCursorScreenPos({ ix + 30, select(2, imgui.GetCursorScreenPos()) });
+            imgui.SetCursorScreenPos({ ix + px(30), select(2, imgui.GetCursorScreenPos()) });
             imgui.PushStyleColor(ImGuiCol_Text, C.cyan);
             imgui.TextWrapped('Fix: ' .. item.fix);
             imgui.PopStyleColor(1);
         end
         imgui.PopTextWrapPos();
         local _, ny = imgui.GetCursorScreenPos();
-        imgui.SetCursorScreenPos({ ix, ny + 8 });
+        imgui.SetCursorScreenPos({ ix, ny + px(8) });
     end
     local fx, fy = imgui.GetCursorScreenPos();
-    imgui.Dummy({ w, 18 });
-    text_at(dl, fx, fy + 2, u32(C.faint), 'Full report saved to logs\\zonemusic_report.txt. Send it along when asking for help.', font_size() * 0.85);
+    imgui.Dummy({ w, px(18) });
+    text_at(dl, fx, fy + px(2), u32(C.faint), 'Full report saved to logs\\zonemusic_report.txt. Send it along when asking for help.', font_size() * 0.85);
 end
 
 local function draw_settings_tab(ctx, w, h)
     local gs = ctx.gui_state;
     local x, y = imgui.GetCursorScreenPos();
 
-    begin_child('##zm_nav', NAV_W, h, { 10, 12 });
+    begin_child('##zm_nav', NAV_W, h, { px(10), px(12) });
     local nw = imgui.GetContentRegionAvail();
     local dl = imgui.GetWindowDrawList();
     local sx, sy = imgui.GetCursorScreenPos();
-    imgui.Dummy({ nw, 22 });
-    section_rule(dl, sx + 2, sy + 6, nw - 2, 'Settings');
+    imgui.Dummy({ nw, px(22) });
+    section_rule(dl, sx + px(2), sy + px(6), nw - px(2), 'Settings');
     for i, label in ipairs(SETTINGS_PAGES) do
         if (nav_row('##zm_page' .. i, label, gs.ui_page == i - 1, nw)) then
             gs.ui_page = i - 1;
         end
     end
-    imgui.Dummy({ 0, 12 });
+    imgui.Dummy({ 0, px(12) });
     local lx, ly = imgui.GetCursorScreenPos();
-    imgui.Dummy({ nw, 22 });
-    section_rule(dl, lx + 2, ly + 6, nw - 2, 'ZoneMusic');
+    imgui.Dummy({ nw, px(22) });
+    section_rule(dl, lx + px(2), ly + px(6), nw - px(2), 'ZoneMusic');
     local enabled = ctx.live().enabled;
     local rx, ry = imgui.GetCursorScreenPos();
     if (switch('##zm_master_nav', enabled)) then
@@ -844,13 +896,38 @@ local function draw_settings_tab(ctx, w, h)
     end
     tooltip(enabled and 'Turn ZoneMusic off: the game plays its own music everywhere'
         or 'Turn ZoneMusic back on');
-    text_at(dl, rx + 48, ry + 3, enabled and u32(C.text) or u32(C.coral),
+    text_at(dl, rx + px(48), ry + px(3), enabled and u32(C.text) or u32(C.coral),
         enabled and 'On' or 'Off (game music)');
-    imgui.Dummy({ 0, 2 });
+    imgui.Dummy({ 0, px(2) });
     local cx, cy = imgui.GetCursorScreenPos();
-    imgui.Dummy({ nw, 16 });
+    imgui.Dummy({ nw, px(16) });
     text_at(dl, cx, cy, u32(C.faint), 'Saved for this character', font_size() * 0.8);
-    imgui.Dummy({ 0, 4 });
+    imgui.Dummy({ 0, px(4) });
+
+    -- Text size: scales the whole window. Saved for this character as soon
+    -- as it changes; also /zm textsize.
+    if (ctx.set_ui_scale ~= nil) then
+        imgui.Dummy({ 0, px(6) });
+        local tx, ty = imgui.GetCursorScreenPos();
+        imgui.Dummy({ nw, px(22) });
+        section_rule(dl, tx + px(2), ty + px(6), nw - px(2), 'Text size');
+        local lim = ctx.ui_scale_limits or { min = 80, max = 200, step = 10 };
+        local pct = math.floor(S * 100 + 0.5);
+        local bw = px(34);
+        local bx, by = imgui.GetCursorScreenPos();
+        if (flat_button('##zm_text_smaller', '-', bw, pct > lim.min and C.cyan or C.faint)) then
+            ctx.set_ui_scale(pct - lim.step);
+        end
+        tooltip('Smaller text');
+        local label = string.format('%d%%', pct);
+        text_at(dl, bx + (nw - text_width(label)) / 2, by + px(6), u32(C.ivory), label);
+        imgui.SetCursorScreenPos({ bx + nw - bw, by });
+        if (flat_button('##zm_text_larger', '+', bw, pct < lim.max and C.cyan or C.faint)) then
+            ctx.set_ui_scale(pct + lim.step);
+        end
+        tooltip('Larger text');
+        imgui.Dummy({ 0, px(8) });
+    end
     if (ctx.dat_overlay()) then
         dat_caution(dl, nw);
     end
@@ -858,7 +935,7 @@ local function draw_settings_tab(ctx, w, h)
     end_child();
 
     imgui.SetCursorScreenPos({ x + NAV_W, y });
-    begin_child('##zm_page_body', w - NAV_W, h, { 22, 16 });
+    begin_child('##zm_page_body', w - NAV_W, h, { px(22), px(16) });
     local cw = imgui.GetContentRegionAvail();
     if (gs.ui_page == HEALTH_PAGE) then
         draw_health(ctx, cw);
@@ -908,8 +985,8 @@ end
 local function live_button(x, cy, enabled)
     local size = font_size() * 0.8;
     local label = 'BACK TO LIVE';
-    local w = text_width(label, size) + 32;
-    local h = 24;
+    local w = text_width(label, size) + px(32);
+    local h = px(24);
     imgui.SetCursorScreenPos({ x, cy - h / 2 });
     local clicked = imgui.InvisibleButton('##zm_live', { w, h });
     local hovered = enabled and imgui.IsItemHovered();
@@ -919,8 +996,8 @@ local function live_button(x, cy, enabled)
     dl:AddRectFilled({ x, cy - h / 2 }, { x + w, cy + h / 2 },
         u32(C.gold, held and 0.35 or (hovered and 0.22 or 0.08 * a)), h / 2);
     dl:AddRect({ x, cy - h / 2 }, { x + w, cy + h / 2 }, u32(C.gold, (hovered and 1.0 or 0.6) * a), h / 2);
-    glyph(dl, 'stop', x + 13, cy, 12, u32(C.ivory, a));
-    text_at(dl, x + 23, cy - size / 2, u32(C.ivory, a), label, size);
+    glyph(dl, 'stop', x + px(13), cy, px(12), u32(C.ivory, a));
+    text_at(dl, x + px(23), cy - size / 2, u32(C.ivory, a), label, size);
     if (enabled) then tooltip('Stop the preview and play this zone\'s music again'); end
     return clicked and enabled;
 end
@@ -928,8 +1005,8 @@ end
 -- ONCE / LOOP / AUTO pill; click cycles. Draws right-aligned to x_right.
 local function mode_pill(jb, x_right, cy)
     local size = font_size() * 0.8;
-    local w = text_width('AUTO', size) + 18;
-    local h = 20;
+    local w = text_width('AUTO', size) + px(18);
+    local h = px(20);
     local x = x_right - w;
     imgui.SetCursorScreenPos({ x, cy - h / 2 });
     if (imgui.InvisibleButton('##zm_mode', { w, h })) then
@@ -951,11 +1028,11 @@ local function seek_bar(ctx, x1, x2, y)
     local gs = ctx.gui_state;
     local dl = imgui.GetWindowDrawList();
     local w = x2 - x1;
-    if (w < 20) then return; end
+    if (w < px(20)) then return; end
     local length = jb.length_ms or 0;
 
-    imgui.SetCursorScreenPos({ x1, y - 9 });
-    imgui.InvisibleButton('##zm_seek', { w, 18 });
+    imgui.SetCursorScreenPos({ x1, y - px(9) });
+    imgui.InvisibleButton('##zm_seek', { w, px(18) });
     local hovered = imgui.IsItemHovered();
     local active = imgui.IsItemActive();
     local mx = imgui.GetMousePos();
@@ -968,15 +1045,15 @@ local function seek_bar(ctx, x1, x2, y)
 
     local pos = jb.position_ms();
     local frac = gs.ui_seek_frac or ((length > 0) and math.min(1, pos / length) or 0);
-    local th = (hovered or active) and 6 or 4;
+    local th = (hovered or active) and px(6) or px(4);
     dl:AddRectFilled({ x1, y - th / 2 }, { x2, y + th / 2 }, u32(C.track), th / 2);
     local fill = x1 + w * frac;
-    if (fill > x1 + 1) then
+    if (fill > x1 + px(1)) then
         dl:AddRectFilledMultiColor({ x1, y - th / 2 }, { fill, y + th / 2 },
             u32(C.gold), u32(C.cyan), u32(C.cyan), u32(C.gold));
     end
     if (hovered or active) then
-        dl:AddCircleFilled({ fill, y }, 6, u32(C.title), 16);
+        dl:AddCircleFilled({ fill, y }, px(6), u32(C.title), 16);
         if (imgui.SetTooltip ~= nil) then
             imgui.SetTooltip(fmt_time((active and frac or mouse_frac) * length));
         end
@@ -1031,23 +1108,23 @@ local function draw_footer(ctx, wx, wy, ww, wh)
         kicker, name = 'LIVE', live.state or '';
     end
 
-    local pad = 18;
-    local left_w = math.floor(math.min(300, ww * 0.28));
+    local pad = px(18);
+    local left_w = math.floor(math.min(px(300), ww * 0.28));
     local lx = wx + pad;
-    dl:PushClipRect({ lx, fy }, { lx + left_w - 16, fy + FOOTER_H }, true);
-    text_at(dl, lx, fy + 16, u32(C.gold), kicker, font_size() * 0.8);
-    text_at(dl, lx, fy + 33, u32(C.title), name or '');
+    dl:PushClipRect({ lx, fy }, { lx + left_w - px(16), fy + FOOTER_H }, true);
+    text_at(dl, lx, fy + px(16), u32(C.gold), kicker, font_size() * 0.8);
+    text_at(dl, lx, fy + px(33), u32(C.title), name or '');
     if (sub ~= nil) then
-        text_at(dl, lx, fy + 55, sub_warn and u32(C.coral) or u32(C.faint), sub, font_size() * 0.8);
+        text_at(dl, lx, fy + px(55), sub_warn and u32(C.coral) or u32(C.faint), sub, font_size() * 0.8);
     end
     dl:PopClipRect();
 
     -- Right: volume.
-    local vol_w = 130;
+    local vol_w = px(130);
     local vx = wx + ww - pad - vol_w;
     local vcy = fy + FOOTER_H / 2;
-    text_at(dl, vx - 32, vcy - 6, u32(C.muted), 'VOL', font_size() * 0.85);
-    imgui.SetCursorScreenPos({ vx, vcy - 11 });
+    text_at(dl, vx - px(32), vcy - px(6), u32(C.muted), 'VOL', font_size() * 0.85);
+    imgui.SetCursorScreenPos({ vx, vcy - px(11) });
     imgui.SetNextItemWidth(vol_w);
     if (imgui.SliderInt('##zm_vol', gs.volume, 0, 100, '%d%%')) then
         ctx.set_volume_percent(gs.volume[1]);
@@ -1055,43 +1132,43 @@ local function draw_footer(ctx, wx, wy, ww, wh)
 
     -- Center: transport row over the seek row.
     local cx1 = lx + left_w;
-    local cx2 = vx - 32 - 24;
+    local cx2 = vx - px(32) - px(24);
     local mid = math.floor((cx1 + cx2) / 2);
-    local ty = fy + 30;
+    local ty = fy + px(30);
     local has_queue = (jb.queue ~= nil and #jb.queue > 0);
     local can_skip = has_queue and #jb.queue > 1;
 
-    mode_pill(jb, mid - 96 - 16, ty);
-    if (round_button('##zm_prev', 'prev', mid - 50, ty, 13, can_skip or jb.active, false, 'Previous (restarts the track after 3s)')) then
+    mode_pill(jb, mid - px(96) - px(16), ty);
+    if (round_button('##zm_prev', 'prev', mid - px(50), ty, px(13), can_skip or jb.active, false, 'Previous (restarts the track after 3s)')) then
         jb.step(-1);
     end
     local play_kind = (jb.active and not jb.paused) and 'pause' or 'play';
-    if (round_button('##zm_play', play_kind, mid, ty, 17, true, true, play_kind == 'pause' and 'Pause' or 'Play')) then
+    if (round_button('##zm_play', play_kind, mid, ty, px(17), true, true, play_kind == 'pause' and 'Pause' or 'Play')) then
         if (jb.active or has_queue) then
             jb.toggle_pause();
         else
             play_selected_zone(ctx);
         end
     end
-    if (round_button('##zm_next', 'next', mid + 50, ty, 13, can_skip, false, 'Next')) then
+    if (round_button('##zm_next', 'next', mid + px(50), ty, px(13), can_skip, false, 'Next')) then
         jb.step(1);
     end
-    if (live_button(mid + 72, ty, jb.active)) then
+    if (live_button(mid + px(72), ty, jb.active)) then
         jb.return_live();
     end
 
-    local sy = fy + 64;
+    local sy = fy + px(64);
     if (jb.active) then
         local total = fmt_time(jb.length_ms);
         local tw = text_width(total);
-        local shown = seek_bar(ctx, cx1 + tw + 12, cx2 - tw - 12, sy);
+        local shown = seek_bar(ctx, cx1 + tw + px(12), cx2 - tw - px(12), sy);
         local elapsed = fmt_time(shown or jb.position_ms());
-        text_at(dl, cx1 + tw - text_width(elapsed), sy - 7, u32(C.muted), elapsed);
-        text_at(dl, cx2 - tw, sy - 7, u32(C.muted), total);
+        text_at(dl, cx1 + tw - text_width(elapsed), sy - px(7), u32(C.muted), elapsed);
+        text_at(dl, cx2 - tw, sy - px(7), u32(C.muted), total);
     else
         gs.ui_seek_frac = nil;
         local hint = 'Pick a track above, or press play to hear the selected zone';
-        text_at(dl, mid - text_width(hint, font_size() * 0.85) / 2, sy - 6, u32(C.faint), hint, font_size() * 0.85);
+        text_at(dl, mid - text_width(hint, font_size() * 0.85) / 2, sy - px(6), u32(C.faint), hint, font_size() * 0.85);
     end
 end
 
@@ -1126,7 +1203,7 @@ local THEME_VARS = {
     { 'ImGuiStyleVar_FrameRounding',  3 },
     { 'ImGuiStyleVar_FramePadding',   { 8, 5 } },
     { 'ImGuiStyleVar_ItemSpacing',    { 8, 6 } },
-    { 'ImGuiStyleVar_ScrollbarSize',  8 },
+    { 'ImGuiStyleVar_ScrollbarSize',  8, 'scaled' },
 };
 
 local function push_theme()
@@ -1141,7 +1218,15 @@ local function push_theme()
     for _, entry in ipairs(THEME_VARS) do
         local idx = _G[entry[1]];
         if (idx ~= nil) then
-            imgui.PushStyleVar(idx, entry[2]);
+            -- Sizes follow the text size setting; ImGui's own widgets on the
+            -- settings pages need roomier padding when the text is larger.
+            local v = entry[2];
+            if (type(v) == 'table') then
+                v = { px(v[1]), px(v[2]) };
+            elseif (entry[3] == 'scaled') then
+                v = px(v);
+            end
+            imgui.PushStyleVar(idx, v);
             vars = vars + 1;
         end
     end
@@ -1196,16 +1281,32 @@ function zm_ui.render(ctx)
     if (gs.ui_search == nil) then gs.ui_search = { '' }; end
     if (gs.ui_collapsed == nil) then gs.ui_collapsed = {}; end
 
+    local scale = (ctx.ui_scale ~= nil) and tonumber(ctx.ui_scale()) or 1.0;
+    apply_scale(math.max(0.5, math.min(3.0, scale or 1.0)));
+
+    -- Japanese zone names need the Japanese font. It is loaded on one frame
+    -- and used from the next, once the font atlas has been rebuilt.
+    local want_jp = (ctx.wants_japanese ~= nil) and ctx.wants_japanese() or false;
+    if (want_jp and not jp_font.tried) then
+        load_japanese_font();
+    elseif (jp_font.font ~= nil) then
+        jp_font.ready = true;
+    end
+    local use_jp = want_jp and jp_font.ready;
+    if (ctx.set_japanese_names ~= nil) then ctx.set_japanese_names(use_jp); end
+
     local colors, vars = push_theme();
-    imgui.SetNextWindowSize({ 900, 560 }, ImGuiCond_FirstUseEver or ImGuiCond_Once);
+    imgui.SetNextWindowSize({ px(900), px(560) }, ImGuiCond_FirstUseEver or ImGuiCond_Once);
     if (imgui.SetNextWindowSizeConstraints ~= nil) then
-        imgui.SetNextWindowSizeConstraints({ 780, 460 }, { 4000, 4000 });
+        imgui.SetNextWindowSizeConstraints({ px(780), px(460) }, { 8000, 8000 });
     end
     local flags = bit.bor(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_NoCollapse,
         ImGuiWindowFlags_NoScrollbar, ImGuiWindowFlags_NoScrollWithMouse or 0);
 
     open_children = 0;
     if (imgui.Begin('ZoneMusic##zm_crystal', gs.is_open, flags)) then
+        local font_pushed = use_jp and pcall(imgui.PushFont, jp_font.font) or false;
+        scale_fonts();
         local ok, err = pcall(draw_window, ctx);
         if (not ok) then
             -- Unwind anything the failed frame left open so ImGui stays sane.
@@ -1221,6 +1322,7 @@ function zm_ui.render(ctx)
                 print('[ZoneMusic] UI error: ' .. tostring(err));
             end
         end
+        if (font_pushed) then imgui.PopFont(); end
     end
     imgui.End();
     imgui.PopStyleVar(vars);

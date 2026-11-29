@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.5 — 2026-11-29
+
+Requested by Shomachan.
+
+- Zone names in the window are no longer garbled on Japanese clients. They came back in Shift-JIS, which the window's font can't draw, and showed as `?e???K????`. A Japanese client now sees real Japanese names (テリガン岬), converted to UTF-8 and drawn with a Japanese font Windows already has (Yu Gothic, Meiryo or MS Gothic). If no Japanese font can be loaded, the window shows English names instead, and never garbage. `/zm names auto | english | japanese` picks the language (auto: the client's own).
+- Boss music on Japanese clients. Bosses were matched by their English names, which a Japanese client never shows. ZoneMusic now recognizes bosses by monster ID (`zm_boss_ids.lua`, 782 IDs for 294 of 295 bosses), which is the same in every client language. Music file names are unchanged, and anything without an ID is still matched by name. `tools/gen_boss_ids.py` rebuilds the table. `/zm testboss Fafnir` (or a monster ID) makes ZoneMusic believe that boss is engaged, using its ID and a name that matches nothing, so boss music can be tested anywhere; `/zm testboss off` stops it. Nothing is sent to the server.
+- Adjustable text size. Settings tab, left column: **Text size** with − and + (80% to 200%), or `/zm textsize 140`, `/zm textsize +`, `/zm textsize reset`. The whole window scales with it, so rows, cards and the footer grow with the text. Saved for each character.
+
 ## 2.0.4 — 2026-11-29
 
 VanaCore (CatsEyeXI) cutscene music. Thanks to **Tsukasa**, who found the cause, wrote the fix, and tested it in Port Bastok.

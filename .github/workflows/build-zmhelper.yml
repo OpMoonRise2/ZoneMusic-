@@ -14,6 +14,10 @@ on:
   pull_request:
     paths:
       - "helper/**"
+  # Publishing a release always builds and attaches the files, even when
+  # the release changes no helper source (path filters can skip the tag push).
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -69,7 +73,7 @@ jobs:
           # Same layout as earlier releases: extract into the Ashita folder.
           $addon = "stage/addons/zonemusic"
           New-Item -ItemType Directory -Force $addon, "$addon/helper", "stage/plugins" | Out-Null
-          Copy-Item zonemusic.lua, zm_doctor.lua, zm_ui.lua, zm_shadow.lua, README.md, CHANGELOG.md, COMPLIANCE.md, MAINTENANCE.md $addon
+          Copy-Item zonemusic.lua, zm_doctor.lua, zm_ui.lua, zm_shadow.lua, zm_boss_ids.lua, zm_testboss.lua, README.md, CHANGELOG.md, COMPLIANCE.md, MAINTENANCE.md $addon
           Copy-Item helper/README.md, helper/CMakeLists.txt "$addon/helper"
           Copy-Item helper/src -Destination "$addon/helper/src" -Recurse
           Copy-Item helper/deps -Destination "$addon/helper/deps" -Recurse
