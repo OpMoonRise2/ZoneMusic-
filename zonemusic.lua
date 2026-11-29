@@ -1,6 +1,6 @@
 addon.name      = 'ZoneMusic';
 addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.4';
+addon.version   = '2.0.5';
 addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
 addon.link      = '';
 
@@ -111,6 +111,9 @@ local default_settings = T{
     -- debounce, everywhere. NPC talks (0x032) never trigger this.
     -- Toggle in-game with /zm eventpause.
     pause_on_event = true,
+    -- Size of the ZoneMusic window's text and layout, in percent.
+    -- Change it in Settings > Status or with /zm textsize.
+    ui_scale = 100,
 };
 
 -- Load settings (returns live settings object)
@@ -135,6 +138,11 @@ local jukebox = {
     quiet_until = os.clock() + 15,
     settings_repairs = {},
 };
+
+-- Window size limits, in percent (see jukebox.set_ui_scale).
+jukebox.UI_SCALE_MIN = 80;
+jukebox.UI_SCALE_MAX = 200;
+jukebox.UI_SCALE_STEP = 10;
 
 -- Repair settings a hand-edited, truncated or very old settings file can
 -- break (a string where a number belongs, a volume of 5000, a table that
@@ -173,6 +181,7 @@ function jukebox.sanitize_settings(cfg)
     num('duck_percent', 0, 100, 35);
     num('battle_resume_window', 10, 600, 60);
     num('battle_mode', 0, 2, 0);
+    num('ui_scale', jukebox.UI_SCALE_MIN, jukebox.UI_SCALE_MAX, 100);
     for _, key in ipairs({ 'enabled', 'enable_battle', 'enable_lowhp', 'enable_fade', 'enable_duck' }) do
         flag(key, true);
     end
@@ -4887,12 +4896,28 @@ jukebox.scene_info = {
     [245] = { hide = true },  -- Tavnazian Safehold zone theme (day_26)
 };
 
+-- Zone names for the window. Always asks for the English name (language
+-- id 2): a Japanese client's default names come back in Shift-JIS, which
+-- the window font cannot draw, so they showed up as '?e???K????'. Anything
+-- that still isn't plain printable ASCII falls back to the zone number
+-- rather than drawing garbage.
 function jukebox.zone_name(zid)
     local ok, name = pcall(function()
-        return AshitaCore:GetResourceManager():GetString('zones.names', zid);
+        return AshitaCore:GetResourceManager():GetString('zones.names', zid, 2);
     end);
-    if (ok and name ~= nil and name ~= '') then return name; end
+    if (ok and type(name) == 'string' and name ~= '' and not name:find('[^\32-\126]')) then
+        return name;
+    end
     return 'Zone ' .. tostring(zid);
+end
+
+-- Set the window size (percent), clamp it, and save it for this character.
+function jukebox.set_ui_scale(percent)
+    local v = math.floor((tonumber(percent) or 100) + 0.5);
+    v = math.max(jukebox.UI_SCALE_MIN, math.min(jukebox.UI_SCALE_MAX, v));
+    music_config.ui_scale = v;
+    pcall(settings.save);
+    return v;
 end
 
 -- The jukebox list is grouped by expansion first, then by kind of area.
@@ -5621,6 +5646,9 @@ jukebox.ui = {
     render_settings_page = render_settings_page,
     save_settings = save_settings,
     zone_name = jukebox.zone_name,
+    ui_scale = function() return (tonumber(music_config.ui_scale) or 100) / 100; end,
+    set_ui_scale = function(percent) return jukebox.set_ui_scale(percent); end,
+    ui_scale_limits = { min = jukebox.UI_SCALE_MIN, max = jukebox.UI_SCALE_MAX, step = jukebox.UI_SCALE_STEP },
     catalog = function()
         return jukebox.catalog or jukebox.build_catalog();
     end,
@@ -6313,6 +6341,25 @@ ashita.events.register('command', 'bard_cmd', function (e)
             e.blocked = true;
             return;
         end
+        -- Window text size: /zm textsize [80-200 | + | - | reset]
+        if (#args > 1 and args[2] == 'textsize') then
+            local cur = tonumber(music_config.ui_scale) or 100;
+            local want = args[3];
+            if (want == '+' or want == 'up') then
+                cur = cur + jukebox.UI_SCALE_STEP;
+            elseif (want == '-' or want == 'down') then
+                cur = cur - jukebox.UI_SCALE_STEP;
+            elseif (want == 'reset') then
+                cur = 100;
+            elseif (tonumber(want) ~= nil) then
+                cur = tonumber(want);
+            end
+            local v = jukebox.set_ui_scale(cur);
+            print(chat.header('ZoneMusic'):append(chat.message(string.format(
+                'Window text size: %d%% (allowed %d-%d)', v, jukebox.UI_SCALE_MIN, jukebox.UI_SCALE_MAX))));
+            e.blocked = true;
+            return;
+        end
         -- Toggle the debounced pause for 0x034-opened events.
         if (#args > 1 and args[2] == 'eventpause') then
             music_config.pause_on_event = not (music_config.pause_on_event ~= false);
@@ -6531,6 +6578,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
             print(chat.message('  /zm jukebox - Open the jukebox (rescan: re-read the sounds folder)'));
             print(chat.message('  /zm doctor - Check the install and explain anything that is wrong'));
             print(chat.message('  /zm duck on/off - Toggle voice ducking'));
+            print(chat.message('  /zm textsize [80-200|+|-|reset] - Window text size in percent'));
             print(chat.message('  /zm cutscene - Toggle cutscene debug'));
             print(chat.message('  /zm debug - Show current state'));
             print(chat.message('  /zm help - This list'));

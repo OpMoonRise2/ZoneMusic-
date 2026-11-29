@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.5 — 2026-11-29
+
+Requested by Shomachan.
+
+- Zone names in the window are no longer garbled on Japanese clients. The window now asks for the English zone names, which its font can draw. The Japanese names came back in Shift-JIS and showed as `?e???K????`. If a name still can't be drawn, the window shows "Zone 113" instead.
+- Adjustable text size. Settings tab, left column: **Text size** with − and + (80% to 200%), or `/zm textsize 140`, `/zm textsize +`, `/zm textsize reset`. The whole window scales with it, so rows, cards and the footer grow with the text. Saved for each character.
+
 ## 2.0.4 — 2026-11-29
 
 VanaCore (CatsEyeXI) cutscene music. Thanks to **Tsukasa**, who found the cause, wrote the fix, and tested it in Port Bastok.
