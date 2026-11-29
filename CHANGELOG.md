@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.4 — 2026-11-29
+
+VanaCore (CatsEyeXI) cutscene music. Thanks to **Tsukasa**, who found the cause, wrote the fix, and tested it in Port Bastok.
+
+- ZMHelper 1.3 also hooks `CreateFileW`. VanaCore's client and Pivot open music files that way, sometimes asking for `FILE_READ_DATA` only, so 1.2 never saw cutscene tracks. Any of `GENERIC_READ`, `GENERIC_ALL` or `FILE_READ_DATA` now counts as a read.
+- ZMHelper 1.3 writes a repeat of the same track at most once per second instead of on every reopen (about every 0.2s).
+- When a cutscene's own track is known, ZoneMusic no longer restores the zone's resident music over it. When it isn't known (cinematic zones), the resident music is restored for the cutscene and silenced again afterward. `engine_restore()` was defined but never called before.
+
 ## 2.0.3 — 2026-11-27
 
 VanaCore (CatsEyeXI) support. Fixes issue #1: cutscene music playing over field music, Home Point menus pausing the music, and `/zm doctor` saying ZMHelper is missing.

@@ -1,5 +1,5 @@
 /*
- * ZMHelper v1.2 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
+ * ZMHelper v1.3 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
  *
  * PROBLEM THIS SOLVES:
  *   FFXI cutscene scores can be started by CLIENT-SIDE event scripts with
@@ -34,6 +34,14 @@
  *   and writes a "<n> -1 <tick>" ready line right away so ZoneMusic can
  *   tell the helper is running before the first track opens.
  *
+ * v1.3 (VanaCore cutscenes; hook and access fix by Tsukasa):
+ *   VanaCore's client and Pivot open music .bgw files through CreateFileW,
+ *   sometimes asking for FILE_READ_DATA only. v1.3 also hooks kernel32
+ *   CreateFileW and counts GENERIC_READ, GENERIC_ALL or FILE_READ_DATA as a
+ *   read. Repeat opens of the same track are written at most once per
+ *   second: often enough for ZoneMusic's battle watchdog, which needs to
+ *   see a playing track keep streaming, without a write every 0.2s.
+ *
  * Hook layer reference: XIPivot (Redirector.cpp) — fopen_s detour and
  * "\\win\\music\\" path handling for its sound overlays.
  *
@@ -66,7 +74,15 @@ static bool             g_hooked = false;
 /* kernel32's real CreateFileA — resolved via GetProcAddress, also used to
  * write the signal file so our writes never re-enter any detour chain. */
 typedef HANDLE(WINAPI* pFnCreateFileA)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+typedef HANDLE(WINAPI* pFnCreateFileW)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 static pFnCreateFileA g_realCreateFileA = nullptr;
+
+/* Access bits that mean "opened for reading". Pivot often asks for
+ * FILE_READ_DATA alone. */
+static const DWORD READ_ACCESS_MASK = GENERIC_READ | GENERIC_ALL | FILE_READ_DATA;
+
+/* Repeat-open limit for the same music id, in milliseconds. */
+static const DWORD SAME_ID_MIN_INTERVAL_MS = 1000;
 
 /* ---------------------------------------------------------------------- */
 /* music path matching                                                     */
@@ -162,12 +178,30 @@ static bool write_signal_line(LONG counter, int musicId)
     return ok;
 }
 
+static bool  g_haveLastSignal = false;
+static int   g_lastSignalId = 0;
+static DWORD g_lastSignalTick = 0;
+
 static void write_signal(int musicId)
 {
     if (g_signalPath[0] == '\0' || !g_lockInit || g_realCreateFileA == nullptr)
         return;
 
     EnterCriticalSection(&g_lock);
+
+    /* The client re-opens a playing track about every 0.2s. Write a new id
+     * right away; write a repeat of the same id at most once per second.
+     * ZoneMusic reads repeats as "this track is still streaming". */
+    const DWORD now = GetTickCount();
+    if (g_haveLastSignal && musicId == g_lastSignalId
+        && (now - g_lastSignalTick) < SAME_ID_MIN_INTERVAL_MS)
+    {
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
+    g_haveLastSignal = true;
+    g_lastSignalId = musicId;
+    g_lastSignalTick = now;
 
     const LONG n = InterlockedIncrement(&g_counter);
     write_signal_line(n, musicId);
@@ -237,7 +271,35 @@ static HANDLE WINAPI dCreateFileA(LPCSTR path, DWORD access, DWORD share,
 {
     const int id = music_id_from_path(path);
     const HANDLE h = g_createfile_real(path, access, share, sa, disp, flags, tmpl);
-    if (id != -1 && h != INVALID_HANDLE_VALUE && (access & GENERIC_READ) != 0)
+    if (id != -1 && h != INVALID_HANDLE_VALUE && (access & READ_ACCESS_MASK) != 0)
+        write_signal(id);
+    return h;
+}
+
+/* CreateFileW detour (kernel32). Converts the path and reuses the same
+ * .bgw matcher. */
+static int music_id_from_path_w(LPCWSTR p)
+{
+    if (p == nullptr)
+        return -1;
+
+    char buf[4096];
+    int n = WideCharToMultiByte(CP_ACP, 0, p, -1, buf, sizeof(buf), nullptr, nullptr);
+    if (n <= 0)
+        n = WideCharToMultiByte(CP_UTF8, 0, p, -1, buf, sizeof(buf), nullptr, nullptr);
+    if (n <= 0)
+        return -1;
+    return music_id_from_path(buf);
+}
+
+static pFnCreateFileW g_createfilew_real = nullptr;
+static HANDLE WINAPI dCreateFileW(LPCWSTR path, DWORD access, DWORD share,
+                                  LPSECURITY_ATTRIBUTES sa, DWORD disp,
+                                  DWORD flags, HANDLE tmpl)
+{
+    const int id = music_id_from_path_w(path);
+    const HANDLE h = g_createfilew_real(path, access, share, sa, disp, flags, tmpl);
+    if (id != -1 && h != INVALID_HANDLE_VALUE && (access & READ_ACCESS_MASK) != 0)
         write_signal(id);
     return h;
 }
@@ -301,7 +363,7 @@ public:
     const char* GetAuthor(void) const override      { return "MoonRise"; }
     const char* GetDescription(void) const override { return "ZoneMusic engine-music sentinel: reports every music track the FFXI client starts (including client-side cutscene scores) via a signal file."; }
     const char* GetLink(void) const override        { return "https://github.com/MoonRise"; }
-    double      GetVersion(void) const override     { return 1.2; }
+    double      GetVersion(void) const override     { return 1.3; }
 
     uint32_t GetFlags(void) const override
     {
@@ -327,6 +389,7 @@ public:
         {
             g_realCreateFileA = (pFnCreateFileA)GetProcAddress(k32, "CreateFileA");
             g_createfile_real = g_realCreateFileA;
+            g_createfilew_real = (pFnCreateFileW)GetProcAddress(k32, "CreateFileW");
         }
 
         /* ready line: counter 0, music -1. ZoneMusic ignores it for
@@ -381,13 +444,16 @@ public:
             DetourAttach(&(PVOID&)g_fopen_real[i], g_fopen_thunks[i]);
         if (g_createfile_real != nullptr)
             DetourAttach(&(PVOID&)g_createfile_real, (PVOID)dCreateFileA);
+        if (g_createfilew_real != nullptr)
+            DetourAttach(&(PVOID&)g_createfilew_real, (PVOID)dCreateFileW);
 
         g_hooked = (DetourTransactionCommit() == NO_ERROR);
 
         _snprintf_s(m_report, sizeof(m_report), _TRUNCATE,
-                    "ZMHelper v1.2 %s — signal: %s (%s) — hooked: kernel32:CreateFileA %s",
+                    "ZMHelper v1.3 %s — signal: %s (%s) — hooked: kernel32:CreateFileA%s %s",
                     g_hooked ? "active" : "FAILED TO ATTACH",
                     g_signalPath, signalOk ? "ok" : "WRITE FAILED",
+                    g_createfilew_real ? " kernel32:CreateFileW" : "",
                     found[0] ? found : "(no CRT stdio exports found!)");
 
         if (logger != nullptr)
@@ -420,6 +486,8 @@ public:
                 DetourDetach(&(PVOID&)g_fopen_real[i], g_fopen_thunks[i]);
             if (g_createfile_real != nullptr)
                 DetourDetach(&(PVOID&)g_createfile_real, (PVOID)dCreateFileA);
+            if (g_createfilew_real != nullptr)
+                DetourDetach(&(PVOID&)g_createfilew_real, (PVOID)dCreateFileW);
 
             DetourTransactionCommit();
             g_hooked = false;

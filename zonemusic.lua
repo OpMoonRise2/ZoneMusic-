@@ -1,6 +1,6 @@
 addon.name      = 'ZoneMusic';
 addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.3';
+addon.version   = '2.0.4';
 addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
 addon.link      = '';
 
@@ -3223,7 +3223,12 @@ end
 -- SS=4 window closes (see update_music). Called from the 0x05F handler
 -- (genuine event music) and from cinematic-zone event starts (script music
 -- that never touches the wire).
-local function begin_handoff(reason)
+-- unique_track: the event's own music id when known (ZMHelper or 0x05F).
+-- When it is unknown, restore the resident day/night slots so a cutscene
+-- that uses the zone's own music isn't silent; end_handoff re-silences them.
+-- Restoring when the id IS known would overwrite the event score (Port
+-- Bastok: event 124 replaced by resident 152). Fix by Tsukasa.
+local function begin_handoff(reason, unique_track)
     if (handoff.active) then return; end
     handoff.shadow_song = nil;
     -- Event music wins over a jukebox preview. Stop it without resuming live
@@ -3233,6 +3238,7 @@ local function begin_handoff(reason)
     handoff.started = os.clock();
     handoff.saw_event = false;
     handoff.end_grace = 0;
+    handoff.pending034 = 0;
     mci_owned_before_event =
         (zone_is_playing or zone_is_paused or battle_is_playing);
     -- The idle-replay timer is NOT cleared here: it keeps counting through the
@@ -3243,6 +3249,9 @@ local function begin_handoff(reason)
     if (battle_is_playing) then
         stop_battle_music_instant();
         current_battle_track = "";
+    end
+    if (unique_track == nil or unique_track <= 0) then
+        engine_restore();
     end
     current_state = "Event Music (engine owns audio)";
     if (DEBUG_CUTSCENE) then
@@ -3365,7 +3374,7 @@ local function poll_engine_signal()
                     return;
                 end
             end
-            begin_handoff(string.format('engine opened music %d (ZMHelper)', music_id));
+            begin_handoff(string.format('engine opened music %d (ZMHelper)', music_id), music_id);
         end
     end
 end
@@ -6114,7 +6123,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
                 end
             else
                 begin_handoff(string.format(
-                    'genuine 0x05F event music (type=%d song=%d)', mtype, song));
+                    'genuine 0x05F event music (type=%d song=%d)', mtype, song), song);
                 handoff.shadow_song = song;
             end
         else

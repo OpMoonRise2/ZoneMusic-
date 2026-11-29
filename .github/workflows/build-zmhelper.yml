@@ -46,6 +46,14 @@ jobs:
           $h = (Get-FileHash helper/build/Release/ZMHelper.dll -Algorithm SHA256).Hash.ToLower()
           "ZMHelper.dll SHA-256: $h" | Tee-Object -FilePath helper/build/Release/ZMHelper.dll.sha256.txt
 
+      - name: Print DLL as base64 (for fetching from the job log)
+        shell: pwsh
+        run: |
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("helper/build/Release/ZMHelper.dll"))
+          "ZMDLL-BEGIN"
+          for ($i = 0; $i -lt $b.Length; $i += 76) { "ZMDLL:" + $b.Substring($i, [Math]::Min(76, $b.Length - $i)) }
+          "ZMDLL-END"
+
       - uses: actions/upload-artifact@v5
         with:
           name: ZMHelper-dll
