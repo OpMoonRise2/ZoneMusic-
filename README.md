@@ -1,10 +1,10 @@
 # ZoneMusic
 
-Dynamic zone and battle music for Ashita v4. Version **2.0.3**.
+Dynamic zone and battle music for Ashita v4. Version **2.0.4**.
 
 ## Download and install the addon
 
-Download **ZoneMusic-2.0.3-addon.zip** from [GitHub Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases/latest). GitHub is the addon download and source-review location. This installation ZIP contains code, documentation and the helper plugin, without music recordings or DAT overlays.
+Download **ZoneMusic-2.0.4-addon.zip** from [GitHub Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases/latest). GitHub is the addon download and source-review location. This installation ZIP contains code, documentation and the helper plugin, without music recordings or DAT overlays.
 
 1. Unload the addon before updating. Preserve your existing character settings and audio library.
 2. Extract the ZIP into your Ashita folder. It already has `addons/` and `plugins/` folders; do not extract it inside `addons/zonemusic/`.
@@ -26,7 +26,7 @@ Add these lines to VanaCore's `scripts\boot.txt`, ZMHelper first:
 /addon load zonemusic ashita
 ```
 
-ZMHelper 1.2 finds the `addons\ashita\zonemusic` folder by itself. If you made an `addons\zonemusic` directory junction to test an older version, you can remove it. VanaCore reports Ashita plugins as not loaded to Lua, so `/zm doctor` confirms ZMHelper through its signal file instead.
+ZMHelper 1.2 and later find the `addons\ashita\zonemusic` folder by itself. If you made an `addons\zonemusic` directory junction to test an older version, you can remove it. VanaCore reports Ashita plugins as not loaded to Lua, so `/zm doctor` confirms ZMHelper through its signal file instead.
 
 Use the named addon ZIP for direct installation. The automatic GitHub source archives use the repository layout and are intended for source review.
 

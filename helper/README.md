@@ -1,6 +1,6 @@
 # ZMHelper — ZoneMusic engine-music sentinel
 
-Ashita v4 plugin, version 1.2. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
+Ashita v4 plugin, version 1.3. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
 
 ## What it does
 
@@ -17,7 +17,7 @@ ZoneMusic polls that file; a counter change means "the client just started track
 
 ## What it hooks
 
-On load it uses Microsoft Detours to attach observers to `fopen_s`, `_fsopen` and `fopen` in each loaded C runtime, and to kernel32 `CreateFileA`. Every hook calls the original function first and returns its result unchanged. When the opened path is a `.bgw` file under a `music` folder, the hook writes the signal file. ZMHelper never alters paths, file contents or results, sends nothing to the server, reads no game memory and registers no commands. Unloading (`/unload zmhelper`) removes every hook.
+On load it uses Microsoft Detours to attach observers to `fopen_s`, `_fsopen` and `fopen` in each loaded C runtime, and to kernel32 `CreateFileA` and `CreateFileW`. A repeat open of the same track is reported at most once per second. Every hook calls the original function first and returns its result unchanged. When the opened path is a `.bgw` file under a `music` folder, the hook writes the signal file. ZMHelper never alters paths, file contents or results, sends nothing to the server, reads no game memory and registers no commands. Unloading (`/unload zmhelper`) removes every hook.
 
 Detours chains hooks, so ZMHelper and XIPivot are designed to hook the same functions side by side. Not every load order has been tested.
 
@@ -35,6 +35,8 @@ GitHub Actions also builds it on every helper change (see `.github/workflows/bui
 Output: `build/Release/ZMHelper.dll`. Copy it to `<Ashita>/plugins/` and load it with `/load zmhelper` (add that line to your boot script to keep it permanent).
 
 ## Credits and licenses
+
+- Tsukasa found and fixed the VanaCore `CreateFileW` / `FILE_READ_DATA` miss (1.3).
 
 - Microsoft Detours is vendored in `deps/detours` under the MIT license (`deps/detours/license.md`).
 - The hook layer follows XIPivot by Renee Koecher, which established which file APIs FFXI's music streaming uses.
