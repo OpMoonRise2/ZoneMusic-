@@ -1,6 +1,6 @@
 Window fixes requested by **Shomachan**.
 
-- **Zone names on Japanese clients:** the Zones list showed garbled names like `?e???K????`. The window now shows English zone names, which its font can draw.
+- **Zone names on Japanese clients:** the Zones list showed garbled names like `?e???K????`. Japanese clients now see real Japanese names (テリガン岬) in a Japanese font from Windows. If none can be loaded, English names are shown instead. `/zm names auto | english | japanese` to choose.
 - **Text size:** Settings tab > **Text size** (− / +, 80% to 200%), or `/zm textsize 140`. The whole window scales with it. Saved for each character.
 
 **Standard Ashita:** extract into your Ashita folder as before.

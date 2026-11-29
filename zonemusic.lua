@@ -114,6 +114,9 @@ local default_settings = T{
     -- Size of the ZoneMusic window's text and layout, in percent.
     -- Change it in Settings > Status or with /zm textsize.
     ui_scale = 100,
+    -- Zone names in the window: 'auto' (Japanese on a Japanese client,
+    -- English otherwise), 'english' or 'japanese'. /zm names.
+    zone_names = 'auto',
 };
 
 -- Load settings (returns live settings object)
@@ -188,6 +191,10 @@ function jukebox.sanitize_settings(cfg)
     list('disabled_zones');
     list('zone_bgm');
     list('cinematic_zones');
+    if (cfg.zone_names ~= 'auto' and cfg.zone_names ~= 'english' and cfg.zone_names ~= 'japanese') then
+        table.insert(fixed, 'zone_names was ' .. tostring(cfg.zone_names) .. '; reset to auto');
+        cfg.zone_names = 'auto';
+    end
     return fixed;
 end
 jukebox.settings_repairs = jukebox.sanitize_settings(music_config);
@@ -348,6 +355,10 @@ local winmm = ffi.load('winmm');
 -- stop the addon from loading; the callers fall back when one is missing.
 pcall(ffi.cdef, [[
     uint32_t mciGetErrorStringA(uint32_t error, char* text, uint32_t length);
+]]);
+pcall(ffi.cdef, [[
+    int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char* src, int srclen, wchar_t* dst, int dstlen);
+    int WideCharToMultiByte(unsigned int cp, unsigned long flags, const wchar_t* src, int srclen, char* dst, int dstlen, const char* def, int* used);
 ]]);
 pcall(ffi.cdef, [[
     typedef struct { uint32_t lo; uint32_t hi; } ZM_FILETIME;
@@ -4896,18 +4907,82 @@ jukebox.scene_info = {
     [245] = { hide = true },  -- Tavnazian Safehold zone theme (day_26)
 };
 
--- Zone names for the window. Always asks for the English name (language
--- id 2): a Japanese client's default names come back in Shift-JIS, which
--- the window font cannot draw, so they showed up as '?e???K????'. Anything
--- that still isn't plain printable ASCII falls back to the zone number
--- rather than drawing garbage.
-function jukebox.zone_name(zid)
-    local ok, name = pcall(function()
-        return AshitaCore:GetResourceManager():GetString('zones.names', zid, 2);
+-- Zone names for the window.
+--
+-- A Japanese client's names come back in Shift-JIS, which the window's
+-- default font can't draw, so they showed up as '?e???K????'. The window
+-- now shows either:
+--   * Japanese: the Shift-JIS name converted to UTF-8, drawn with a Japanese
+--     font from Windows. Used when jukebox.japanese_names is on, which the
+--     window turns on only once that font has loaded.
+--   * English: language id 2, plain ASCII, which every font can draw.
+-- A name that is neither falls back to the zone number, never garbage.
+jukebox.japanese_names = false;
+
+-- Shift-JIS (code page 932) to UTF-8, through Windows. nil if it fails.
+function jukebox.sjis_to_utf8(s)
+    if (type(s) ~= 'string' or s == '') then return nil; end
+    local ok, out = pcall(function()
+        local n = ffi.C.MultiByteToWideChar(932, 0, s, #s, nil, 0);
+        if (n <= 0) then return nil; end
+        local wide = ffi.new('wchar_t[?]', n);
+        ffi.C.MultiByteToWideChar(932, 0, s, #s, wide, n);
+        local m = ffi.C.WideCharToMultiByte(65001, 0, wide, n, nil, 0, nil, nil);
+        if (m <= 0) then return nil; end
+        local utf8 = ffi.new('char[?]', m);
+        ffi.C.WideCharToMultiByte(65001, 0, wide, n, utf8, m, nil, nil);
+        return ffi.string(utf8, m);
     end);
-    if (ok and type(name) == 'string' and name ~= '' and not name:find('[^\32-\126]')) then
-        return name;
+    return ok and out or nil;
+end
+
+function jukebox.resource_name(zid, lang)
+    local ok, name = pcall(function()
+        return AshitaCore:GetResourceManager():GetString('zones.names', zid, lang);
+    end);
+    if (ok and type(name) == 'string' and name ~= '') then return name; end
+    return nil;
+end
+
+-- True when the client's own zone names are Japanese (not plain ASCII).
+function jukebox.client_is_japanese()
+    if (jukebox.client_japanese == nil) then
+        local ok, name = pcall(function()
+            return AshitaCore:GetResourceManager():GetString('zones.names', 230);
+        end);
+        if (ok and type(name) == 'string' and name ~= '') then
+            jukebox.client_japanese = (name:find('[\128-\255]') ~= nil);
+        else
+            return false;  -- resources not ready yet; ask again later
+        end
     end
+    return jukebox.client_japanese;
+end
+
+-- Whether the window should try Japanese names (it still needs the font).
+function jukebox.wants_japanese_names()
+    local mode = music_config.zone_names;
+    if (mode == 'japanese') then return true; end
+    if (mode == 'english') then return false; end
+    return jukebox.client_is_japanese();
+end
+
+-- Called by the window each frame; rebuilds the zone list when it changes.
+function jukebox.set_japanese_names(on)
+    on = (on == true);
+    if (on ~= jukebox.japanese_names) then
+        jukebox.japanese_names = on;
+        jukebox.catalog = nil;
+    end
+end
+
+function jukebox.zone_name(zid)
+    if (jukebox.japanese_names) then
+        local jp = jukebox.sjis_to_utf8(jukebox.resource_name(zid, 1));
+        if (jp ~= nil and jp ~= '') then return jp; end
+    end
+    local en = jukebox.resource_name(zid, 2);
+    if (en ~= nil and not en:find('[^\32-\126]')) then return en; end
     return 'Zone ' .. tostring(zid);
 end
 
@@ -5649,6 +5724,8 @@ jukebox.ui = {
     ui_scale = function() return (tonumber(music_config.ui_scale) or 100) / 100; end,
     set_ui_scale = function(percent) return jukebox.set_ui_scale(percent); end,
     ui_scale_limits = { min = jukebox.UI_SCALE_MIN, max = jukebox.UI_SCALE_MAX, step = jukebox.UI_SCALE_STEP },
+    wants_japanese = function() return jukebox.wants_japanese_names(); end,
+    set_japanese_names = function(on) jukebox.set_japanese_names(on); end,
     catalog = function()
         return jukebox.catalog or jukebox.build_catalog();
     end,
@@ -6341,6 +6418,21 @@ ashita.events.register('command', 'bard_cmd', function (e)
             e.blocked = true;
             return;
         end
+        -- Zone names in the window: /zm names [auto | english | japanese]
+        if (#args > 1 and args[2] == 'names') then
+            local want = string.lower(args[3] or '');
+            if (want == 'en') then want = 'english'; elseif (want == 'jp' or want == 'ja') then want = 'japanese'; end
+            if (want == 'auto' or want == 'english' or want == 'japanese') then
+                music_config.zone_names = want;
+                jukebox.catalog = nil;
+                pcall(settings.save);
+            end
+            print(chat.header('ZoneMusic'):append(chat.message(
+                'Zone names in the window: ' .. tostring(music_config.zone_names)
+                .. ' (/zm names auto | english | japanese)')));
+            e.blocked = true;
+            return;
+        end
         -- Window text size: /zm textsize [80-200 | + | - | reset]
         if (#args > 1 and args[2] == 'textsize') then
             local cur = tonumber(music_config.ui_scale) or 100;
@@ -6579,6 +6671,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
             print(chat.message('  /zm doctor - Check the install and explain anything that is wrong'));
             print(chat.message('  /zm duck on/off - Toggle voice ducking'));
             print(chat.message('  /zm textsize [80-200|+|-|reset] - Window text size in percent'));
+            print(chat.message('  /zm names [auto|english|japanese] - Zone names in the window'));
             print(chat.message('  /zm cutscene - Toggle cutscene debug'));
             print(chat.message('  /zm debug - Show current state'));
             print(chat.message('  /zm help - This list'));

@@ -10,7 +10,7 @@ Download **ZoneMusic-2.0.5-addon.zip** from [GitHub Releases](https://github.com
 2. Extract the ZIP into your Ashita folder. It already has `addons/` and `plugins/` folders; do not extract it inside `addons/zonemusic/`.
 3. Confirm `addons/zonemusic/` contains `zonemusic.lua`, `zm_ui.lua`, `zm_doctor.lua`, and `zm_shadow.lua`. The helper belongs at `plugins/ZMHelper.dll`.
 4. Supply permitted MP3/WAV recordings in `addons/zonemusic/sounds/`, or install an optional audio pack below. The code ZIP alone provides no replacement recordings.
-5. Load `/load ZMHelper`, then `/addon load zonemusic`. Open settings with `/zm`; use `/zm doctor` for installation checks. If the window text is too small, use Settings > Text size or `/zm textsize 140`. ZMHelper is required. Without it, cutscene music can play over the field music. Add `/load ZMHelper` to your Ashita boot script so it loads every time. See its [source and build instructions](helper/README.md).
+5. Load `/load ZMHelper`, then `/addon load zonemusic`. Open settings with `/zm`; use `/zm doctor` for installation checks. If the window text is too small, use Settings > Text size or `/zm textsize 140`. Zone names follow the client's language; `/zm names english` or `/zm names japanese` picks one. ZMHelper is required. Without it, cutscene music can play over the field music. Add `/load ZMHelper` to your Ashita boot script so it loads every time. See its [source and build instructions](helper/README.md).
 
 ### VanaCore (CatsEyeXI)
 

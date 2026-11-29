@@ -79,6 +79,30 @@ local TRACK_KINDS = {
 local open_children = 0;
 local error_reported = false;
 
+-- Japanese font for Japanese zone names. The default window font has no
+-- Japanese characters, so the window loads one Windows already has. Tried
+-- once; if this ImGui build can't load fonts or none is found, the addon
+-- keeps English names instead.
+local JP_FONT_FILES = { 'YuGothM.ttc', 'YuGothR.ttc', 'meiryo.ttc', 'msgothic.ttc' };
+local jp_font = { tried = false, font = nil, ready = false };
+
+local function load_japanese_font()
+    jp_font.tried = true;
+    if (imgui.AddFontFromFileTTF == nil) then return; end
+    local dir = (os.getenv('WINDIR') or 'C:\\Windows') .. '\\Fonts\\';
+    for _, file in ipairs(JP_FONT_FILES) do
+        local f = io.open(dir .. file, 'rb');
+        if (f ~= nil) then
+            f:close();
+            local ok, font = pcall(imgui.AddFontFromFileTTF, dir .. file, 18);
+            if (ok and font ~= nil) then
+                jp_font.font = font;
+                return;
+            end
+        end
+    end
+end
+
 -- Draw-list colors are packed ABGR. Prefer the binding's GetColorU32 (it
 -- honors the global style alpha); if this build rejects a table argument,
 -- pack the bits ourselves from then on.
@@ -1260,6 +1284,17 @@ function zm_ui.render(ctx)
     local scale = (ctx.ui_scale ~= nil) and tonumber(ctx.ui_scale()) or 1.0;
     apply_scale(math.max(0.5, math.min(3.0, scale or 1.0)));
 
+    -- Japanese zone names need the Japanese font. It is loaded on one frame
+    -- and used from the next, once the font atlas has been rebuilt.
+    local want_jp = (ctx.wants_japanese ~= nil) and ctx.wants_japanese() or false;
+    if (want_jp and not jp_font.tried) then
+        load_japanese_font();
+    elseif (jp_font.font ~= nil) then
+        jp_font.ready = true;
+    end
+    local use_jp = want_jp and jp_font.ready;
+    if (ctx.set_japanese_names ~= nil) then ctx.set_japanese_names(use_jp); end
+
     local colors, vars = push_theme();
     imgui.SetNextWindowSize({ px(900), px(560) }, ImGuiCond_FirstUseEver or ImGuiCond_Once);
     if (imgui.SetNextWindowSizeConstraints ~= nil) then
@@ -1270,6 +1305,7 @@ function zm_ui.render(ctx)
 
     open_children = 0;
     if (imgui.Begin('ZoneMusic##zm_crystal', gs.is_open, flags)) then
+        local font_pushed = use_jp and pcall(imgui.PushFont, jp_font.font) or false;
         scale_fonts();
         local ok, err = pcall(draw_window, ctx);
         if (not ok) then
@@ -1286,6 +1322,7 @@ function zm_ui.render(ctx)
                 print('[ZoneMusic] UI error: ' .. tostring(err));
             end
         end
+        if (font_pushed) then imgui.PopFont(); end
     end
     imgui.End();
     imgui.PopStyleVar(vars);
