@@ -6439,6 +6439,22 @@ ashita.events.register('command', 'bard_cmd', function (e)
             e.blocked = true;
             return;
         end
+        -- Boss test mode: /zm testboss <boss name | monster ID | off>
+        if (#args > 1 and args[2] == 'testboss') then
+            local ok_mod, tb = pcall(require, 'zm_testboss');
+            if (not ok_mod or type(tb) ~= 'table') then
+                print(chat.header('ZoneMusic'):append(chat.error('zm_testboss.lua is missing.')));
+            elseif (args[3] == nil or args[3] == 'off') then
+                local was = tb.stop();
+                print(chat.header('ZoneMusic'):append(chat.message(was and 'Test boss stopped.' or
+                    'Usage: /zm testboss <boss name | monster ID | off>   e.g. /zm testboss Fafnir')));
+            else
+                local ok_start, msg = tb.start(jukebox.boss_ids, table.concat(args, ' ', 3));
+                print(chat.header('ZoneMusic'):append(ok_start and chat.message(msg) or chat.error(msg)));
+            end
+            e.blocked = true;
+            return;
+        end
         -- Zone names in the window: /zm names [auto | english | japanese]
         if (#args > 1 and args[2] == 'names') then
             local want = string.lower(args[3] or '');
@@ -6693,6 +6709,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
             print(chat.message('  /zm duck on/off - Toggle voice ducking'));
             print(chat.message('  /zm textsize [80-200|+|-|reset] - Window text size in percent'));
             print(chat.message('  /zm names [auto|english|japanese] - Zone names in the window'));
+            print(chat.message('  /zm testboss <name|id|off> - Pretend a boss is engaged, to test boss music'));
             print(chat.message('  /zm cutscene - Toggle cutscene debug'));
             print(chat.message('  /zm debug - Show current state'));
             print(chat.message('  /zm help - This list'));
