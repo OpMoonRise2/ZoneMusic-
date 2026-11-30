@@ -43,8 +43,10 @@ Screenshots supplied by the author for this publication; recordings shown are in
 ![Zone browser and day, night and battle playback](docs/screenshots/zones.png)
 ![Boss themes](docs/screenshots/bosses.png)
 ![Cutscenes and menus](docs/screenshots/cutscenes.png)
+![Japanese client: zone names in Japanese (2.0.5)](docs/screenshots/japanese-zones.png)
+![Settings with the Text size control (2.0.5)](docs/screenshots/text-size.png)
 
-[Expansion browser](docs/screenshots/expansions.png) · [Track preview](docs/screenshots/preview.png) · [Status settings](docs/screenshots/status.png)
+[Expansion browser](docs/screenshots/expansions.png) · [Track preview](docs/screenshots/preview.png) · [Status settings](docs/screenshots/status.png) · [Japanese zone list](docs/screenshots/japanese-zone-list.png)
 
 ## How it works
 
