@@ -84,6 +84,6 @@ Character configuration, runtime signals, debug captures and backups are exclude
 
 ## Credits
 
-- **Tsukasa** found why cutscene music didn't switch to the event track on VanaCore (CatsEyeXI), wrote the fix, and tested it in game. The ZMHelper `CreateFileW` hook and read-access fix and the cutscene music restore fix in 2.0.4 are his work.
+- **Tsukasa** ([@Tsukasa-17](https://github.com/Tsukasa-17)) found why cutscene music didn't switch to the event track on VanaCore (CatsEyeXI), wrote the fix, and tested it in game. The ZMHelper `CreateFileW` hook and read-access fix and the cutscene music restore fix in 2.0.4 are his work.
 - **Shomachan** reported the VanaCore issues that led to 2.0.3 ([issue #1](https://github.com/OpMoonRise2/ZoneMusic-/issues/1)).
 - ZMHelper's hook layer follows XIPivot by Renee Koecher. Microsoft Detours is used under the MIT license. See [helper/README.md](helper/README.md).

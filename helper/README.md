@@ -36,7 +36,7 @@ Output: `build/Release/ZMHelper.dll`. Copy it to `<Ashita>/plugins/` and load it
 
 ## Credits and licenses
 
-- **Tsukasa** found why cutscene music didn't hand off on VanaCore (CatsEyeXI), wrote the fix, and proved it in game. ZMHelper 1.3's `CreateFileW` hook and wider read-access check are his work.
+- **Tsukasa** ([@Tsukasa-17](https://github.com/Tsukasa-17)) found why cutscene music didn't hand off on VanaCore (CatsEyeXI), wrote the fix, and proved it in game. ZMHelper 1.3's `CreateFileW` hook and wider read-access check are his work.
 - Microsoft Detours is vendored in `deps/detours` under the MIT license (`deps/detours/license.md`).
 - The hook layer follows XIPivot by Renee Koecher, which established which file APIs FFXI's music streaming uses.
 - The Ashita SDK headers are LGPL-3.0 and are not vendored; they come from your Ashita install.
