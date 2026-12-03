@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.6 — 2026-12-02
+
+- Chocobo music no longer sounds scratchy, and the **Play Chocobo Music** setting works again. Mounting makes the server send the game's mount song (Dash de Chocobo, or Full Speed Ahead! for other mounts). ZoneMusic mistook it for cutscene music and let the game play it on top of `chocobo.wav`, slightly out of sync. With the setting off, the game's song still played. Where ZoneMusic plays a zone's music, that song is now blocked: you hear `chocobo.wav` with the setting on and the zone's music with it off. Zones ZoneMusic stays out of keep the game's mount music.
+- Chocobo music no longer restarts from the beginning when you ride into a new zone, including the zone change after renting a chocobo. It keeps playing through the zone load and the moment before the game marks you mounted again.
+- Zones tab: **Show zones with no music** lists every zone, not only zones with music files, with empty zones grayed out (issue #9, from Cramoisi-San). Off by default.
+- Empty track slots now show the file name to use, like `No file: day_102.mp3` or `battle_102_solo.mp3`, instead of just "No file".
+
+Sound pack (Nexus): 39 cover `.bgw` files had the wrong song ID in their header (37 had ID 100), so a song could start where another one stopped. Each file's ID now matches the number in its name (issue #10, from vekien).
+
 ## 2.0.5 — 2026-11-29
 
 Requested by Shomachan.
