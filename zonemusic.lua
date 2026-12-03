@@ -4388,6 +4388,23 @@ function jukebox.mh_prime()
     end
 end
 
+-- === MOUNT MUSIC SLOT ===
+-- Mounting makes the server send a 0x05F for the mount slot (block 4):
+-- song 212 for a chocobo, 84 for other mounts. This is not event music, but
+-- it used to be treated as one, so the engine played its own mount theme
+-- over the WAV (or instead of the field theme with chocobo music switched
+-- off). Where the addon owns the zone's audio the packet is blocked:
+-- update_music plays chocobo.wav when that setting is on and the file
+-- exists, and the zone's WAV otherwise.
+jukebox.MOUNT_SLOT = 4;
+
+function jukebox.mount_slot_owned()
+    local zid = 0;
+    pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    return music_config.enabled and zone_is_covered_expansion(zid)
+        and has_zonemusic_assets(zid);
+end
+
 -- Inside a Mog House (zone-in flag): hand the room to the cover immediately,
 -- no Moogle scan needed, and silence the native slot.
 function jukebox.mh_enter(zid)
@@ -6207,6 +6224,18 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
                     jukebox.mh_slot_silenced = true;
                     if (DEBUG_CUTSCENE) then
                         zm_debug(string.format('Mog House slot 0x05F blocked (song=%d) - cover owns audio', song));
+                    end
+                end
+                return;
+            end
+
+            -- Mount slot (block 4), sent on every mount-up. Not event music:
+            -- block it where the addon owns audio (see jukebox.MOUNT_SLOT).
+            if (mtype == jukebox.MOUNT_SLOT) then
+                if (jukebox.mount_slot_owned()) then
+                    e.blocked = true;
+                    if (DEBUG_CUTSCENE) then
+                        zm_debug(string.format('Mount slot 0x05F blocked (song=%d)', song));
                     end
                 end
                 return;
