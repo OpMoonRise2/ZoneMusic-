@@ -34,7 +34,7 @@ Use the named addon ZIP for direct installation. The automatic GitHub source arc
 
 The [optional ZoneMusic audio pack on Nexus Mods](https://www.nexusmods.com/finalfantasy11/mods/34) is separate from the addon. Download the addon itself from GitHub. You may instead supply your own audio using the filenames mapped in `zonemusic.lua`. Missing recordings cannot play.
 
-Extract the sound pack into your Ashita folder. It adds `addons/zonemusic/sounds/` and `polplugins/DATs/zonemusicDATS/` and contains no addon code. Then add `zonemusicDATS` to your existing XIPivot overlay list without removing other entries. If you supply your own recordings, use those same folders. No recording or DAT rights are granted by this repository.
+Extract the sound pack into your Ashita folder. It adds `addons/zonemusic/sounds/` and `polplugins/DATs/zonemusicDATS/` and contains no addon code. Also extract the **ZoneMusic Sound Pack DAT Fix 2.0.6** update file from the same Nexus page over it. It corrects the song IDs in 39 cover files. Then add `zonemusicDATS` to your existing XIPivot overlay list without removing other entries. If you supply your own recordings, use those same folders. No recording or DAT rights are granted by this repository.
 
 ## Screenshots
 
