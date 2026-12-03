@@ -2343,7 +2343,24 @@ local function get_desired_track()
     --
     -- No scan or chat parsing needed — single-byte equality check on the
     -- player's own Status that's already being read every tick.
-    if (music_config.enable_chocobo and status == 5 and file_exists("chocobo.wav")) then
+    -- Riding into a new zone (or renting a chocobo, whose event zones you
+    -- out mounted): the player loads in before the game marks them mounted
+    -- again. Hold the chocobo track through that gap so it keeps its place
+    -- instead of starting over. Ends once Status 5 is back, after 10s, or if
+    -- the player is fighting, dead or in an event.
+    if (status == 5) then
+        jukebox.mount_seen = os.clock();
+        jukebox.zoned_mounted = false;
+    end
+    -- Count the 10s from the first loaded frame after the zone-in, so a
+    -- slow zone load does not use it up.
+    if (jukebox.zone_in_time ~= nil and jukebox.loaded_after ~= jukebox.zone_in_time) then
+        jukebox.loaded_after = jukebox.zone_in_time;
+        jukebox.loaded_time = os.clock();
+    end
+    local mount_hold = jukebox.zoned_mounted == true and status == 0
+        and (os.clock() - (jukebox.loaded_time or 0)) < 10;
+    if (music_config.enable_chocobo and (status == 5 or mount_hold) and file_exists("chocobo.wav")) then
         current_state = "Chocobo Mount";
         return "chocobo.wav";
     end
@@ -4112,7 +4129,12 @@ local function update_music()
                 end
             end);
 
-            if ((is_zoning and zoning_from_city ~= nil) or hold_for_city) then
+            -- 3. Zoned while mounted: keep the chocobo track through the load
+            --    instead of stopping it and restarting at 0:00 on arrival.
+            local hold_for_mount = jukebox.zoned_mounted == true
+                and (os.clock() - (jukebox.zone_in_time or 0)) < 30;
+
+            if ((is_zoning and zoning_from_city ~= nil) or hold_for_city or hold_for_mount) then
                 local time_since_logged_in = os.clock() - last_seen_logged_in;
                 if (time_since_logged_in < LOGOUT_DEBOUNCE_ZONING) then
                     return;
@@ -6341,6 +6363,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
     --                     logout debounce uses the long timeout instead
     --                     of treating the gap as a real logout.
     if (e.id == 0x00A) then
+        jukebox.zone_in_time = os.clock();
         jukebox.shadow:reset();
         jukebox.shadow_reset_intro();
         jukebox.shadow_poll = nil;
@@ -6405,6 +6428,10 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         return;
     end
     if (e.id == 0x00B) then
+        -- Mounted when leaving (seen in the last 15s): hold the chocobo
+        -- track through the zone-in gap (see the chocobo block).
+        jukebox.zoned_mounted = (jukebox.mount_seen ~= nil
+            and (os.clock() - jukebox.mount_seen) < 15);
         jukebox.shadow:reset();
         jukebox.shadow_reset_intro();
         jukebox.shadow_poll = nil;
