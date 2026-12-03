@@ -1,6 +1,6 @@
 addon.name      = 'ZoneMusic';
 addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.5';
+addon.version   = '2.0.6';
 addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
 addon.link      = '';
 
@@ -117,6 +117,9 @@ local default_settings = T{
     -- Zone names in the window: 'auto' (Japanese on a Japanese client,
     -- English otherwise), 'english' or 'japanese'. /zm names.
     zone_names = 'auto',
+    -- List every zone in the window, including zones with no music files,
+    -- so empty slots show the file name to use. Off by default.
+    show_empty_zones = false,
 };
 
 -- Load settings (returns live settings object)
@@ -2340,7 +2343,24 @@ local function get_desired_track()
     --
     -- No scan or chat parsing needed — single-byte equality check on the
     -- player's own Status that's already being read every tick.
-    if (music_config.enable_chocobo and status == 5 and file_exists("chocobo.wav")) then
+    -- Riding into a new zone (or renting a chocobo, whose event zones you
+    -- out mounted): the player loads in before the game marks them mounted
+    -- again. Hold the chocobo track through that gap so it keeps its place
+    -- instead of starting over. Ends once Status 5 is back, after 10s, or if
+    -- the player is fighting, dead or in an event.
+    if (status == 5) then
+        jukebox.mount_seen = os.clock();
+        jukebox.zoned_mounted = false;
+    end
+    -- Count the 10s from the first loaded frame after the zone-in, so a
+    -- slow zone load does not use it up.
+    if (jukebox.zone_in_time ~= nil and jukebox.loaded_after ~= jukebox.zone_in_time) then
+        jukebox.loaded_after = jukebox.zone_in_time;
+        jukebox.loaded_time = os.clock();
+    end
+    local mount_hold = jukebox.zoned_mounted == true and status == 0
+        and (os.clock() - (jukebox.loaded_time or 0)) < 10;
+    if (music_config.enable_chocobo and (status == 5 or mount_hold) and file_exists("chocobo.wav")) then
         current_state = "Chocobo Mount";
         return "chocobo.wav";
     end
@@ -4109,7 +4129,12 @@ local function update_music()
                 end
             end);
 
-            if ((is_zoning and zoning_from_city ~= nil) or hold_for_city) then
+            -- 3. Zoned while mounted: keep the chocobo track through the load
+            --    instead of stopping it and restarting at 0:00 on arrival.
+            local hold_for_mount = jukebox.zoned_mounted == true
+                and (os.clock() - (jukebox.zone_in_time or 0)) < 30;
+
+            if ((is_zoning and zoning_from_city ~= nil) or hold_for_city or hold_for_mount) then
                 local time_since_logged_in = os.clock() - last_seen_logged_in;
                 if (time_since_logged_in < LOGOUT_DEBOUNCE_ZONING) then
                     return;
@@ -4386,6 +4411,23 @@ function jukebox.mh_prime()
     if ((music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")) then
         jukebox.mh_silence_slot();
     end
+end
+
+-- === MOUNT MUSIC SLOT ===
+-- Mounting makes the server send a 0x05F for the mount slot (block 4):
+-- song 212 for a chocobo, 84 for other mounts. This is not event music, but
+-- it used to be treated as one, so the engine played its own mount theme
+-- over the WAV (or instead of the field theme with chocobo music switched
+-- off). Where the addon owns the zone's audio the packet is blocked:
+-- update_music plays chocobo.wav when that setting is on and the file
+-- exists, and the zone's WAV otherwise.
+jukebox.MOUNT_SLOT = 4;
+
+function jukebox.mount_slot_owned()
+    local zid = 0;
+    pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    return music_config.enabled and zone_is_covered_expansion(zid)
+        and has_zonemusic_assets(zid);
 end
 
 -- Inside a Mog House (zone-in flag): hand the room to the cover immediately,
@@ -5235,6 +5277,20 @@ function jukebox.build_catalog()
         end
     end
 
+    -- Optional: every other zone too, with no tracks, so its cards show the
+    -- file names to use (Zones tab switch "Show zones with no music").
+    if (music_config.show_empty_zones == true) then
+        for zid = 1, 299 do
+            local canon = get_canonical_zone(zid);
+            local name = jukebox.resource_name(canon, 2);
+            if (merged[canon] == nil and not jukebox.hidden_zones[canon]
+                and jukebox.game_zones[canon] == nil
+                and name ~= nil and name:lower() ~= 'unknown' and name:lower() ~= 'none') then
+                merged[canon] = { id = canon, tracks = {}, empty = true };
+            end
+        end
+    end
+
     local sort_key = {};
     for canon, entry in pairs(merged) do
         local group = city_groups[canon];
@@ -5746,6 +5802,12 @@ jukebox.ui = {
     set_ui_scale = function(percent) return jukebox.set_ui_scale(percent); end,
     ui_scale_limits = { min = jukebox.UI_SCALE_MIN, max = jukebox.UI_SCALE_MAX, step = jukebox.UI_SCALE_STEP },
     wants_japanese = function() return jukebox.wants_japanese_names(); end,
+    show_empty_zones = function() return music_config.show_empty_zones == true; end,
+    set_show_empty_zones = function(on)
+        music_config.show_empty_zones = (on == true);
+        jukebox.catalog = nil;
+        save_settings();
+    end,
     set_japanese_names = function(on) jukebox.set_japanese_names(on); end,
     catalog = function()
         return jukebox.catalog or jukebox.build_catalog();
@@ -6212,6 +6274,18 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
                 return;
             end
 
+            -- Mount slot (block 4), sent on every mount-up. Not event music:
+            -- block it where the addon owns audio (see jukebox.MOUNT_SLOT).
+            if (mtype == jukebox.MOUNT_SLOT) then
+                if (jukebox.mount_slot_owned()) then
+                    e.blocked = true;
+                    if (DEBUG_CUTSCENE) then
+                        zm_debug(string.format('Mount slot 0x05F blocked (song=%d)', song));
+                    end
+                end
+                return;
+            end
+
             -- NPC-TALK / RESIDENT RESEND vs REAL EVENT MUSIC.
             -- Retail-verified FFXI behavior: some events make the server
             -- resend the zone's RESIDENT track via 0x05F (NPC talks on
@@ -6289,6 +6363,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
     --                     logout debounce uses the long timeout instead
     --                     of treating the gap as a real logout.
     if (e.id == 0x00A) then
+        jukebox.zone_in_time = os.clock();
         jukebox.shadow:reset();
         jukebox.shadow_reset_intro();
         jukebox.shadow_poll = nil;
@@ -6353,6 +6428,10 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         return;
     end
     if (e.id == 0x00B) then
+        -- Mounted when leaving (seen in the last 15s): hold the chocobo
+        -- track through the zone-in gap (see the chocobo block).
+        jukebox.zoned_mounted = (jukebox.mount_seen ~= nil
+            and (os.clock() - jukebox.mount_seen) < 15);
         jukebox.shadow:reset();
         jukebox.shadow_reset_intro();
         jukebox.shadow_poll = nil;

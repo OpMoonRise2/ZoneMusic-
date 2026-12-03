@@ -381,6 +381,13 @@ local function zone_cards(zone)
             or (kind.key == 'party' and zone.tracks.solo ~= nil)) then
             missing = 'Uses the other battle track';
         end
+        if (missing == nil and zone.tracks[kind.key] == nil) then
+            -- Tell the player exactly what to name the file for this slot.
+            local base = (kind.key == 'solo' or kind.key == 'party')
+                and string.format('battle_%d_%s', zone.id, kind.key)
+                or string.format('%s_%d', kind.key, zone.id);
+            missing = 'No file: ' .. base .. '.mp3';
+        end
         table.insert(cards, { label = kind.label, file = zone.tracks[kind.key], missing = missing });
     end
     return cards;
@@ -446,6 +453,12 @@ local function draw_zone_list(ctx, catalog, h)
     else
         imgui.InputText('##zm_search', gs.ui_search, 64);
     end
+    if (ctx.show_empty_zones ~= nil) then
+        if (gs.ui_show_empty == nil) then gs.ui_show_empty = { ctx.show_empty_zones() }; end
+        if (imgui.Checkbox('Show zones with no music', gs.ui_show_empty)) then
+            ctx.set_show_empty_zones(gs.ui_show_empty[1]);
+        end
+    end
     imgui.Spacing();
 
     local _, list_h = imgui.GetContentRegionAvail();
@@ -509,7 +522,8 @@ local function draw_zone_list(ctx, catalog, h)
                 right = right - px(14);
             end
             local name_x = x + px(18);
-            local name_col = selected and u32({ 1, 1, 1, 1 }) or u32(C.text);
+            local name_col = selected and u32({ 1, 1, 1, 1 })
+                or (zone.empty and u32(C.faint) or u32(C.text));
             text_at(dl, name_x, y + px(5), name_col, fit_text(zone.name, right - name_x));
         end
     end
@@ -628,6 +642,8 @@ local function draw_zone_detail(ctx, catalog, w, h)
     imgui.Dummy({ 0, px(6) });
     if (zone.game_played) then
         draw_note(dl, zone.note or 'The game plays this zone\'s music from the cover DATs.', cw);
+    elseif (zone.empty) then
+        draw_note(dl, 'No music files for this zone yet, so the game plays its own music here. To add some, put .mp3 or .wav files with the names above in the addon\'s sounds folder, then use /zm jukebox rescan.', cw);
     elseif (not master_on) then
         draw_note(dl, 'ZoneMusic is switched off everywhere, so the game plays its own music. Use the switch at the top of the window to turn it back on. You can still preview the covers above.', cw);
     elseif (not zone.active_expansion) then

@@ -1,10 +1,10 @@
 # ZoneMusic
 
-Dynamic zone and battle music for Ashita v4. Version **2.0.5**.
+Dynamic zone and battle music for Ashita v4. Version **2.0.6**.
 
 ## Download and install the addon
 
-Download **ZoneMusic-2.0.5-addon.zip** from [GitHub Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases/latest). GitHub is the addon download and source-review location. This installation ZIP contains code, documentation and the helper plugin, without music recordings or DAT overlays.
+Download **ZoneMusic-2.0.6-addon.zip** from [GitHub Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases/latest). GitHub is the addon download and source-review location. This installation ZIP contains code, documentation and the helper plugin, without music recordings or DAT overlays.
 
 1. Unload the addon before updating. Preserve your existing character settings and audio library.
 2. Extract the ZIP into your Ashita folder. It already has `addons/` and `plugins/` folders; do not extract it inside `addons/zonemusic/`.
