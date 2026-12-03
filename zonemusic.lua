@@ -117,6 +117,9 @@ local default_settings = T{
     -- Zone names in the window: 'auto' (Japanese on a Japanese client,
     -- English otherwise), 'english' or 'japanese'. /zm names.
     zone_names = 'auto',
+    -- List every zone in the window, including zones with no music files,
+    -- so empty slots show the file name to use. Off by default.
+    show_empty_zones = false,
 };
 
 -- Load settings (returns live settings object)
@@ -5252,6 +5255,20 @@ function jukebox.build_catalog()
         end
     end
 
+    -- Optional: every other zone too, with no tracks, so its cards show the
+    -- file names to use (Zones tab switch "Show zones with no music").
+    if (music_config.show_empty_zones == true) then
+        for zid = 1, 299 do
+            local canon = get_canonical_zone(zid);
+            local name = jukebox.resource_name(canon, 2);
+            if (merged[canon] == nil and not jukebox.hidden_zones[canon]
+                and jukebox.game_zones[canon] == nil
+                and name ~= nil and name:lower() ~= 'unknown' and name:lower() ~= 'none') then
+                merged[canon] = { id = canon, tracks = {}, empty = true };
+            end
+        end
+    end
+
     local sort_key = {};
     for canon, entry in pairs(merged) do
         local group = city_groups[canon];
@@ -5763,6 +5780,12 @@ jukebox.ui = {
     set_ui_scale = function(percent) return jukebox.set_ui_scale(percent); end,
     ui_scale_limits = { min = jukebox.UI_SCALE_MIN, max = jukebox.UI_SCALE_MAX, step = jukebox.UI_SCALE_STEP },
     wants_japanese = function() return jukebox.wants_japanese_names(); end,
+    show_empty_zones = function() return music_config.show_empty_zones == true; end,
+    set_show_empty_zones = function(on)
+        music_config.show_empty_zones = (on == true);
+        jukebox.catalog = nil;
+        save_settings();
+    end,
     set_japanese_names = function(on) jukebox.set_japanese_names(on); end,
     catalog = function()
         return jukebox.catalog or jukebox.build_catalog();
