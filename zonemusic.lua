@@ -157,7 +157,7 @@ function jukebox.sanitize_settings(cfg)
     local fixed = {};
     local function num(key, lo, hi, default)
         local v = tonumber(cfg[key]);
-        if (v == nil) then
+        if (v == nil or v ~= v or v == math.huge or v == -math.huge) then
             cfg[key] = default;
             table.insert(fixed, string.format('%s was not a number; reset to %s', key, tostring(default)));
         elseif (v < lo or v > hi) then
@@ -185,15 +185,39 @@ function jukebox.sanitize_settings(cfg)
     num('idle_replay_delay', 0, 3600, 0);
     num('fade_duration', 0.1, 10, 1.5);
     num('duck_percent', 0, 100, 35);
+    num('duck_fade_speed', 0.01, 10, 0.3);
+    num('duck_hold_time', 0, 60, 2.5);
     num('battle_resume_window', 10, 600, 60);
     num('battle_mode', 0, 2, 0);
     num('ui_scale', jukebox.UI_SCALE_MIN, jukebox.UI_SCALE_MAX, 100);
     for _, key in ipairs({ 'enabled', 'enable_battle', 'enable_lowhp', 'enable_fade', 'enable_duck' }) do
         flag(key, true);
     end
+    for _, key in ipairs({ 'enable_zone', 'enable_idle_replay', 'enable_fishing', 'enable_moghouse', 'enable_chocobo', 'pause_on_event' }) do flag(key, true); end
+    for _, key in ipairs({ 'enable_nm', 'random_battle', 'battle_dynamic', 'show_debug', 'show_empty_zones' }) do flag(key, false); end
+    cfg.battle_mode = math.floor(cfg.battle_mode);
     list('disabled_zones');
     list('zone_bgm');
     list('cinematic_zones');
+    for _, key in ipairs({ 'disabled_zones', 'cinematic_zones' }) do
+        for zid, value in pairs(cfg[key]) do
+            if (value ~= true) then cfg[key][zid] = nil; table.insert(fixed, key .. ': removed invalid flag'); end
+        end
+    end
+    for zid, tracks in pairs(cfg.zone_bgm) do
+        if (type(tracks) ~= 'table') then
+            cfg.zone_bgm[zid] = nil; table.insert(fixed, 'zone_bgm: removed invalid zone entry');
+        else
+            for _, slot in ipairs({ 'day', 'night', 'solo', 'party', 'mount' }) do
+                local id = tonumber(tracks[slot]);
+                if (id ~= nil and id == id and id >= 0 and id <= 65535 and id == math.floor(id)) then
+                    tracks[slot] = id;
+                elseif (tracks[slot] ~= nil) then
+                    tracks[slot] = nil; table.insert(fixed, 'zone_bgm: removed invalid track');
+                end
+            end
+        end
+    end
     if (cfg.zone_names ~= 'auto' and cfg.zone_names ~= 'english' and cfg.zone_names ~= 'japanese') then
         table.insert(fixed, 'zone_names was ' .. tostring(cfg.zone_names) .. '; reset to auto');
         cfg.zone_names = 'auto';
@@ -316,6 +340,7 @@ local gui_state = {
 
 -- Ducking state
 local duck_signal_file = string.format('%saddons\\voice_duck_signal.txt', AshitaCore:GetInstallPath());
+local voice_duck = require('voice_duck').new(AshitaCore:GetInstallPath(), 'zonemusic');
 local duck_current_vol = 1.0;  -- Multiplier: 1.0 = full, 0.35 = ducked
 local duck_target_vol = 1.0;
 local last_duck_check = 0;
@@ -337,6 +362,12 @@ settings.register('settings', 'zonemusic_settings_update', function(new_settings
     gui_state.use_battle[1] = music_config.enable_battle;
     gui_state.use_nm[1] = music_config.enable_nm;
     gui_state.use_lowhp[1] = music_config.enable_lowhp;
+    gui_state.use_fishing[1] = music_config.enable_fishing;
+    gui_state.use_moghouse[1] = music_config.enable_moghouse;
+    gui_state.use_chocobo[1] = music_config.enable_chocobo;
+    gui_state.ui_show_empty = { music_config.show_empty_zones };
+    jukebox.catalog = nil;
+    jukebox.owns_cache = nil;
     gui_state.battle_mode[1] = music_config.battle_mode or 0;
     gui_state.random_battle[1] = music_config.random_battle or false;
     gui_state.volume[1] = math.floor((music_config.volume or 500) / 10);
@@ -346,6 +377,7 @@ settings.register('settings', 'zonemusic_settings_update', function(new_settings
     gui_state.duck_pct[1] = music_config.duck_percent or 35;
     gui_state.battle_dynamic[1] = music_config.battle_dynamic or false;
     gui_state.battle_resume_window[1] = music_config.battle_resume_window or 60;
+    if (jukebox.set_fade_enabled ~= nil) then jukebox.set_fade_enabled(music_config.enable_fade); end
 end);
 
 -- 2. Audio Setup
@@ -1958,6 +1990,7 @@ local BGW_NAMES = {
 };
 
 local function suppress_engine_bgm_in_zone_packet(e)
+    jukebox.native_owned = {};
     -- Zone id sits at offset 0x30 (uint16). Read directly from the
     -- packet so we don't depend on the memory manager being updated yet.
     local incoming_zone_id = struct.unpack('H', e.data, 0x30 + 1);
@@ -1967,7 +2000,7 @@ local function suppress_engine_bgm_in_zone_packet(e)
     -- though — it gets sent as a runtime 0x05F packet referencing
     -- music126.bgw. That's handled by the 0x05F blocker below.
     local moghouse_flag = struct.unpack('b', e.data, 0x80 + 1);
-    local entering_moghouse = (moghouse_flag ~= 0);
+    local entering_moghouse = (moghouse_flag == 1);
 
     -- Always record the engine's resident music IDs, even in zones the addon
     -- leaves alone. A zone the player disabled needs them later if it gets
@@ -1991,7 +2024,7 @@ local function suppress_engine_bgm_in_zone_packet(e)
     end
 
     local should_suppress = has_zonemusic_assets(incoming_zone_id)
-                         or (entering_moghouse and file_exists("moghouse.wav"));
+                         or (entering_moghouse and music_config.enable_moghouse ~= false and file_exists("moghouse.wav"));
 
     if (not should_suppress) then
         return;
@@ -2002,6 +2035,7 @@ local function suppress_engine_bgm_in_zone_packet(e)
     ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.solo,  0, 16);
     ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.party, 0, 16);
     ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.mount, 0, 16);
+    for slot = 0, 4 do jukebox.native_owned[slot] = true; end
 end
 
 -- 5. The DJ Logic
@@ -2838,6 +2872,7 @@ end
 
 -- Instant stop (no fade) - internal use
 local function stop_zone_music_instant()
+    jukebox.fade_pause_retry_at = nil;
     if (zone_is_playing or zone_is_paused or idle_replay.pending) then
         winmm.mciSendStringA("stop " .. zone_alias, nil, 0, nil);
         winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
@@ -3000,6 +3035,10 @@ local function inject_engine_music(slot, track)
             zm_debug(
                 'inject_engine_music failed (check Ashita v4 packet API)');
         end
+    end
+    if (ok and slot >= 0 and slot <= 4) then
+        jukebox.native_owned = jukebox.native_owned or {};
+        jukebox.native_owned[slot] = (track == ENGINE_SILENCE_ID) or nil;
     end
     return ok;
 end
@@ -3323,6 +3362,57 @@ end
 -- Poll the ZMHelper signal file. Called every frame from the d3d tick;
 -- rate-limited internally. Counter changes mean the engine started a
 -- track: if the WAV owns audio here, hand off instantly.
+function jukebox.process_identity()
+    if (jukebox.identity ~= nil) then return jukebox.identity; end
+    local ok, identity = pcall(function()
+        ffi.cdef[[
+            uint32_t __stdcall GetCurrentProcessId(void);
+            void* __stdcall GetCurrentProcess(void);
+            int __stdcall GetProcessTimes(void* process, ZM_FILETIME* created, ZM_FILETIME* exited, ZM_FILETIME* kernel, ZM_FILETIME* user);
+        ]];
+        local times = ffi.new('ZM_FILETIME[4]');
+        if (ffi.C.GetProcessTimes(ffi.C.GetCurrentProcess(), times, times + 1, times + 2, times + 3) == 0) then return nil; end
+        return { tonumber(ffi.C.GetCurrentProcessId()), tonumber(times[0].hi), tonumber(times[0].lo) };
+    end);
+    if (ok) then jukebox.identity = identity; return identity; end
+end
+
+function jukebox.helper_record(line, now)
+    local fields = {};
+    for token in tostring(line or ''):gmatch('%S+') do
+        if (not token:match('^%-?%d+$')) then engine_signal.present = false; return nil; end
+        fields[#fields + 1] = tonumber(token);
+    end
+    if (#fields ~= 3 and #fields ~= 7) then engine_signal.present = false; return nil; end
+    for _, value in ipairs(fields) do
+        if (value == nil or value ~= value or value == math.huge or value == -math.huge or value ~= math.floor(value)) then engine_signal.present = false; return nil; end
+    end
+    local counter, song = fields[1], fields[2];
+    -- Producer counter is LONG, song parser consumes at most six digits,
+    -- and GetTickCount/PID/FILETIME halves are exact DWORDs.
+    if (counter < -2147483648 or counter > 2147483647 or song < -1 or song > 999999
+        or fields[3] < 0 or fields[3] > 4294967295) then engine_signal.present = false; return nil; end
+    if (#fields == 7) then
+        for i = 4, 6 do
+            if (fields[i] < 0 or fields[i] > 4294967295) then engine_signal.present = false; return nil; end
+        end
+        if (fields[7] ~= 0 and fields[7] ~= 1) then engine_signal.present = false; return nil; end
+    end
+    if (#fields == 7) then
+        local id = jukebox.process_identity();
+        engine_signal.present = id ~= nil and fields[4] == id[1] and fields[5] == id[2]
+            and fields[6] == id[3] and fields[7] == 1;
+        if (not engine_signal.present) then engine_signal.last_counter = nil; return nil; end
+        engine_signal.legacy_until = nil;
+    else
+        if (engine_signal.last_counter ~= nil and counter ~= engine_signal.last_counter) then
+            engine_signal.legacy_until = now + 5;
+        end
+        engine_signal.present = engine_signal.legacy_until ~= nil and now < engine_signal.legacy_until;
+    end
+    return counter, song;
+end
+
 local function poll_engine_signal()
     local now = os.clock();
     if ((now - engine_signal.last_poll) < ENGINE_SIGNAL_POLL) then return; end
@@ -3346,17 +3436,11 @@ local function poll_engine_signal()
     end
 
     local f = io.open(engine_signal.path, 'r');
-    if (f == nil) then return; end
+    if (f == nil) then engine_signal.present = false; engine_signal.path = nil; engine_signal.last_counter = nil; return; end
     local line = f:read('*l');
     f:close();
-    if (line == nil) then return; end
-
-    local counter, music_id = line:match('^(%d+)%s+(%-?%d+)');
+    local counter, music_id = jukebox.helper_record(line, now);
     if (counter == nil) then return; end
-    counter = tonumber(counter);
-    music_id = tonumber(music_id) or -1;
-
-    engine_signal.present = true;
 
     -- ZMHelper 1.2 writes '<n> -1 <tick>' when it loads, before any music
     -- opens. It only proves the helper is running; never hand off for it.
@@ -3680,26 +3764,6 @@ end
 -- Signal file format: "timestamp" or "timestamp,duration"
 local current_duck_duration = 2.5;  -- Dynamic duration from voice addons
 
-local function check_duck_signal()
-    local f = io.open(duck_signal_file, 'r');
-    if f == nil then return 0, nil; end
-    local content = f:read('*a');
-    f:close();
-    
-    -- Parse format: "timestamp" or "timestamp,duration"
-    local timestamp, duration;
-    local comma_pos = string.find(content, ',');
-    if comma_pos then
-        timestamp = tonumber(string.sub(content, 1, comma_pos - 1)) or 0;
-        duration = tonumber(string.sub(content, comma_pos + 1)) or nil;
-    else
-        timestamp = tonumber(content) or 0;
-        duration = nil;
-    end
-    
-    return timestamp, duration;
-end
-
 -- Update ducking state
 local function update_ducking()
     if not music_config.enable_duck then 
@@ -3718,21 +3782,12 @@ local function update_ducking()
     last_duck_check = clock_now;
     last_duck_update = clock_now;
     
-    -- Use os.time() for cross-addon timestamp comparison (wall clock, consistent across Lua states)
-    local voice_time, voice_duration = check_duck_signal();
-    if voice_time > last_voice_time then
-        last_voice_time = voice_time;
-        if voice_duration and voice_duration > 0 then
-            current_duck_duration = voice_duration;
-        else
-            current_duck_duration = music_config.duck_hold_time or 2.5;
-        end
-    end
-    
-    -- Determine if we should be ducked (os.time() on both sides now)
-    local time_since_voice = os.time() - last_voice_time;
-    local should_duck = (last_voice_time > 0) and (time_since_voice < current_duck_duration);
-    
+    local remaining = voice_duck.remaining(music_config.duck_hold_time or 2.5);
+    local should_duck = remaining > 0;
+    -- Keep existing diagnostic fields meaningful without using them as event IDs.
+    current_duck_duration = remaining;
+    if should_duck then last_voice_time = os.clock(); end
+
     -- Set target
     if should_duck then
         duck_target_vol = (music_config.duck_percent or 35) / 100;
@@ -3757,8 +3812,50 @@ local function update_ducking()
     -- the same frame with different values.
 end
 
+function jukebox.set_fade_enabled(on)
+    music_config.enable_fade = (on == true);
+    gui_state.use_fade[1] = music_config.enable_fade;
+    last_fade_time = 0;
+    if (on or pending_zone_stop or not zone_fading or zone_target_vol ~= 0 or not zone_is_playing) then
+        jukebox.fade_pause_retry_at = nil;
+    end
+    if (on) then return; end
+    local pause_pending = false;
+    if (pending_zone_stop) then
+        stop_zone_music_instant();
+    elseif (zone_fading) then
+        if (zone_target_vol == 0 and zone_is_playing) then
+            local now = os.clock();
+            pause_pending = true;
+            if (jukebox.fade_pause_retry_at == nil or now >= jukebox.fade_pause_retry_at) then
+                if (winmm.mciSendStringA('pause ' .. zone_alias, nil, 0, nil) == 0) then
+                    zone_current_vol = zone_target_vol;
+                    zone_is_playing = false;
+                    zone_is_paused = true;
+                    jukebox.fade_pause_retry_at = nil;
+                    pause_pending = false;
+                else
+                    -- Retain the actual playback state and fade intent. Retry
+                    -- only after a short interval, rather than every frame.
+                    jukebox.fade_pause_retry_at = now + 0.25;
+                end
+            end
+        else
+            zone_current_vol = zone_target_vol;
+        end
+    end
+    if (pending_battle_stop) then stop_battle_music_instant();
+    elseif (battle_fading) then battle_current_vol = battle_target_vol; end
+    zone_fading = pause_pending;
+    battle_fading = false;
+    battle_fade_override = 0;
+end
+
 local function update_fades()
-    if (not music_config.enable_fade) then return; end
+    if (not music_config.enable_fade) then
+        jukebox.set_fade_enabled(false);
+        return;
+    end
     
     local now = os.clock();
     
@@ -4360,7 +4457,26 @@ function jukebox.release_engine(zid)
     local slots = { 'day', 'night', 'solo', 'party', 'mount' };
     for slot = 0, 4 do
         local id = saved_bgm_ids[slots[slot + 1]];
-        if (id ~= nil) then pcall(inject_engine_music, slot, id); end
+        if (id ~= nil and inject_engine_music(slot, id) and jukebox.native_owned ~= nil) then
+            jukebox.native_owned[slot] = nil;
+        end
+    end
+    return true;
+end
+
+-- Unload releases only slots we still suppressed in this zone. Event music
+-- already owns the engine during a handoff; replacing it would cut its score.
+function jukebox.release_owned_engine()
+    if (handoff.active or not music_config.enabled or is_zoning) then return false; end
+    local zid = nil;
+    pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    if (zid == nil or zid <= 0 or not zone_is_covered_expansion(zid)) then return false; end
+    local names = { 'day', 'night', 'solo', 'party', 'mount' };
+    for slot = 0, 4 do
+        local id = saved_bgm_ids[names[slot + 1]];
+        if (jukebox.native_owned and jukebox.native_owned[slot] and id ~= nil) then
+            if (inject_engine_music(slot, id)) then jukebox.native_owned[slot] = nil; end
+        end
     end
     return true;
 end
@@ -4388,28 +4504,35 @@ jukebox.mh_slot_silenced = false;
 -- Cover can own the Mog House in zone `zid`: feature on, asset present,
 -- addon active in the parent city.
 function jukebox.mh_cover_ready(zid)
-    return (music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")
+    return zid ~= nil and zid > 0 and music_config.enabled and (music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")
         and zone_is_covered_expansion(zid);
 end
 
 function jukebox.mh_silence_slot()
-    pcall(inject_engine_music, jukebox.MH_SLOT, ENGINE_SILENCE_ID);
-    jukebox.mh_slot_silenced = true;
+    if (inject_engine_music(jukebox.MH_SLOT, ENGINE_SILENCE_ID)) then
+        jukebox.mh_slot_silenced = true;
+    end
 end
 
 function jukebox.mh_release()
     if (not jukebox.mh_slot_silenced) then return; end
-    pcall(inject_engine_music, jukebox.MH_SLOT, jukebox.mh_native_song or 126);
-    jukebox.mh_slot_silenced = false;
+    if (inject_engine_music(jukebox.MH_SLOT, jukebox.mh_native_song or 126)) then
+        jukebox.mh_slot_silenced = false;
+    end
 end
 
 -- Keep block 6 silent ahead of time. Silencing only on entry lets the client
 -- start music126 first (two notes audible before the injected 0x05F lands),
 -- so whenever the cover is usable the slot stays silenced: at load, on every
 -- zone-in, and on exit. Block 6 is only heard inside a Mog House.
-function jukebox.mh_prime()
-    if ((music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")) then
+function jukebox.mh_prime(zid)
+    if (zid == nil) then
+        pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    end
+    if (zid ~= nil and zid > 0 and jukebox.mh_cover_ready(zid)) then
         jukebox.mh_silence_slot();
+    else
+        jukebox.mh_release();
     end
 end
 
@@ -4784,7 +4907,7 @@ local function render_settings_page(page, CONTENT_W)
     elseif zm_page[1] == 3 then
         zm_section('Fade');
         if imgui.Checkbox('Enable Fade In/Out', gui_state.use_fade) then
-            music_config.enable_fade = gui_state.use_fade[1];
+            jukebox.set_fade_enabled(gui_state.use_fade[1]);
         end
         if gui_state.use_fade[1] then
             imgui.Text('Fade Duration');
@@ -5600,6 +5723,7 @@ function jukebox.set_addon_enabled(on)
         local owned = zone_is_covered_expansion(here) and has_zonemusic_assets(here);
         music_config.enabled = false;
         gui_state.enabled[1] = false;
+        jukebox.mh_release();
         stop_all_music();
         msg = 'ZoneMusic OFF. Game music plays everywhere.';
         if (owned and not jukebox.release_engine(here)) then
@@ -5791,6 +5915,27 @@ end
 -- Everything the Crystal window needs, in one place. zm_ui.lua never
 -- touches addon locals directly; it reads this table.
 jukebox.ui = {
+    ordinary_settings = function()
+        local zid = nil;
+        pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+        return music_config.zone_names, music_config.pause_on_event, zid,
+            zid ~= nil and cinematic_zone_seed[zid] == true,
+            zid ~= nil and music_config.cinematic_zones[tostring(zid)] == true;
+    end,
+    set_names = function(value)
+        if (value ~= 'auto' and value ~= 'english' and value ~= 'japanese') then return; end
+        music_config.zone_names = value;
+        jukebox.catalog = nil;
+        settings.save();
+    end,
+    set_event_pause = function(on) music_config.pause_on_event = on == true; settings.save(); end,
+    set_cinematic = function(on)
+        local zid = nil;
+        pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+        if (zid == nil or zid <= 0 or cinematic_zone_seed[zid]) then return; end
+        music_config.cinematic_zones[tostring(zid)] = on and true or nil;
+        settings.save();
+    end,
     gui_state = gui_state,
     jukebox = jukebox,
     is_zone_disabled = is_zone_disabled,
@@ -6398,7 +6543,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
                 -- and keep the native slot silenced so the NEXT entry starts
                 -- clean (silencing on entry lets music126 sound briefly).
                 moghouse_active = false;
-                jukebox.mh_prime();
+                jukebox.mh_prime(zid);
             end
             if (DEBUG_CITY or DEBUG_CUTSCENE) then
                 zm_debug(string.format('ZONE IN %d moghouse_flag=%s transit=%s',
@@ -6428,6 +6573,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         return;
     end
     if (e.id == 0x00B) then
+        jukebox.native_owned = {};
         -- Mounted when leaving (seen in the last 15s): hold the chocobo
         -- track through the zone-in gap (see the chocobo block).
         jukebox.zoned_mounted = (jukebox.mount_seen ~= nil
@@ -6795,8 +6941,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
             return;
         end
         if (#args > 1 and args[2] == 'fade') then
-            music_config.enable_fade = not music_config.enable_fade;
-            gui_state.use_fade[1] = music_config.enable_fade;
+            jukebox.set_fade_enabled(not music_config.enable_fade);
             print(chat.header('ZoneMusic'):append(chat.success('Fade: ' .. (music_config.enable_fade and 'ON' or 'OFF'))));
             return;
         end
@@ -6810,6 +6955,7 @@ ashita.events.register('unload', 'bard_cleanup', function ()
     
     -- Give the client its Mog House music slot back.
     pcall(jukebox.mh_release);
+    pcall(jukebox.release_owned_engine);
 
     -- Stop music instantly (no fade on unload)
     pcall(jukebox.stop, false);
