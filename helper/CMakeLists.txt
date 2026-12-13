@@ -1,54 +1,41 @@
-# ZMHelper — ZoneMusic engine-music sentinel (Ashita v4 plugin)
-#
-# BUILD (32-bit; the FFXI client is a 32-bit process):
-#
-#   cmake -B build -A Win32 -DASHITA_SDK_DIR="<Ashita>/plugins/sdk"
-#   cmake --build build --config Release
-#
-# Output: build/Release/ZMHelper.dll  ->  copy to <Ashita>/plugins/
-# Load in game:  /load zmhelper   (or add to your boot script)
-
-cmake_minimum_required(VERSION 3.15)
-project(ZMHelper CXX)
-
+cmake_minimum_required(VERSION 3.20)
+project(ZMHelperWindower4 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "ZMHelper must be built 32-bit (FFXI is a 32-bit client). Configure with: cmake -B build -A Win32")
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "ZMHelper Windower4 requires a Win32 build")
 endif()
-
-# The Ashita v4 SDK headers ship with every Ashita install in <Ashita>/plugins/sdk.
-set(ASHITA_SDK_DIR "" CACHE PATH "Path to the Ashita v4 SDK headers (<Ashita>/plugins/sdk)")
-if(NOT EXISTS "${ASHITA_SDK_DIR}/Ashita.h")
-    message(FATAL_ERROR "Ashita SDK not found. Configure with -DASHITA_SDK_DIR=\"<Ashita>/plugins/sdk\"")
+set(DETOURS deps/detours/detours.cpp deps/detours/disasm.cpp deps/detours/modules.cpp deps/detours/creatwth.cpp deps/detours/image.cpp)
+add_library(observer OBJECT src/Observer.cpp ${DETOURS})
+target_include_directories(observer PRIVATE src deps/detours)
+target_compile_definitions(observer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(observer PRIVATE /EHsc)
+add_library(zmhelper SHARED src/LuaModule.cpp $<TARGET_OBJECTS:observer>)
+target_include_directories(zmhelper PRIVATE src deps/windower-sdk/LUA)
+target_link_libraries(zmhelper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/deps/windower-sdk/LuaCore_exports.lib")
+target_compile_options(zmhelper PRIVATE /EHsc)
+set_target_properties(zmhelper PROPERTIES PREFIX "")
+enable_testing()
+add_executable(thread_transaction_tests tests/thread_transaction_tests.cpp)
+target_include_directories(thread_transaction_tests PRIVATE src deps/detours)
+target_compile_options(thread_transaction_tests PRIVATE /EHsc)
+add_test(NAME transaction_ownership COMMAND thread_transaction_tests)
+add_executable(heap_lock_tests tests/heap_lock_tests.cpp ${DETOURS})
+target_include_directories(heap_lock_tests PRIVATE src deps/detours)
+target_compile_definitions(heap_lock_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(heap_lock_tests PRIVATE /EHsc)
+add_test(NAME suspended_heap_owner COMMAND heap_lock_tests)
+set_tests_properties(suspended_heap_owner PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+set(LUAJIT_TEST_DIR "" CACHE PATH "Optional standalone x86 LuaJIT source build for isolated module tests")
+if(EXISTS "${LUAJIT_TEST_DIR}/lua51.lib")
+    add_library(observer_test OBJECT src/Observer.cpp ${DETOURS})
+    target_include_directories(observer_test PRIVATE src deps/detours)
+    target_compile_definitions(observer_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS ZMHELPER_TESTING)
+    target_compile_options(observer_test PRIVATE /EHsc)
+    add_library(zmhelper_test SHARED src/LuaModule.cpp $<TARGET_OBJECTS:observer_test>)
+    target_include_directories(zmhelper_test PRIVATE src deps/windower-sdk/LUA)
+    target_compile_definitions(zmhelper_test PRIVATE ZMHELPER_TESTING)
+    target_link_libraries(zmhelper_test PRIVATE "${LUAJIT_TEST_DIR}/lua51.lib")
+    target_compile_options(zmhelper_test PRIVATE /EHsc)
+    set_target_properties(zmhelper_test PROPERTIES PREFIX "")
 endif()
-
-add_library(ZMHelper SHARED
-    src/ZMHelper.cpp
-    src/exports.def
-    deps/detours/detours.cpp
-    deps/detours/disasm.cpp
-    deps/detours/modules.cpp
-    deps/detours/creatwth.cpp
-    deps/detours/image.cpp
-    deps/detours/uimports.cpp
-)
-
-# uimports.cpp is meant to be #included by creatwth.cpp in Detours' build;
-# excluding it from standalone compilation mirrors the official build.
-set_source_files_properties(deps/detours/uimports.cpp PROPERTIES HEADER_FILE_ONLY ON)
-
-target_include_directories(ZMHelper PRIVATE
-    "${ASHITA_SDK_DIR}"
-    deps/detours
-)
-
-target_compile_definitions(ZMHelper PRIVATE
-    WIN32 _WINDOWS _USRDLL NOMINMAX WIN32_LEAN_AND_MEAN
-)
-
-set_target_properties(ZMHelper PROPERTIES
-    OUTPUT_NAME "ZMHelper"
-    PREFIX ""
-)

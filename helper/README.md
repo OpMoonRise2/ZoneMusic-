@@ -1,44 +1,13 @@
-# ZMHelper — ZoneMusic engine-music sentinel
+# ZMHelper — Windower4 native companion
 
-Ashita v4 plugin, version 1.3. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
+Required by the Windower4 ZoneMusic edition. This is a native Lua C module linked against Windower4's actual LuaCore exports, following the established XIPivot module-loading interface. It is not an Ashita IPlugin DLL and is not loaded through an invented Windower plugin SDK.
 
-## What it does
+Build Win32 with MSVC: `cmake -S helper -B build/helper -A Win32`, then `cmake --build build/helper --config Release` and `ctest --test-dir build/helper -C Release --output-on-failure`. Ship `zmhelper.dll` in the addon's `libs/` directory; the addon loads it through Lua's native-module loader. All vendored SDK/Detours notices must accompany source and binary distributions.
 
-FFXI cutscene scores can be started by client-side event scripts with no network traffic, so no packet-based addon can see them. The client streams every music track from a `.bgw` file under `...\win\music\...`. ZMHelper watches those file opens and reports each music track to ZoneMusic through a one-line signal file:
+API: `start()` returns true or false,error; `stop()` returns true or false,error; `status()` returns active/hooked/orphaned flags, counter, music_id, tick_ms, PID, process-creation high/low DWORDs and errors. Hook callbacks only record a synchronized process-local observation. The addon reads snapshots through LuaCore; this edition writes and polls no signal file. Ready state is active only after hooks and identity acquisition succeed. Stop marks inactive before detaching. Counters remain monotonic across restarts within the process.
 
-```
-<Ashita>\addons\zonemusic\engine_music.signal
-format: "<counter> <music_id> <tickcount>"
-```
+The observers retain CRT/CreateFileA/CreateFileW music-open detection, filtering failed and write-only opens and matching directory case without changing paths or results. One Lua owner per process may activate the observer. Unload calls stop; a typed, size-checked private userdata finalizer provides backup cleanup. The module and its critical section stay resident for process lifetime, pinning the module before attachment. Failed detach leaves valid pinned code, reports the error and stops active observation. If the Lua owner is collected, an orphan marker lets a subsequent start retry the detach before taking ownership; it never stacks another hook set over the failed one. Successful stop removes hooks. This lifetime tradeoff is intentional, not a claim that a failed transaction detached successfully. Internal Detours bookkeeping uses heap-independent page allocation; see deps/detours/LOCAL-PATCH.md and the suspended-heap-owner test.
 
-On VanaCore the file goes in `<VanaCore>\addons\ashita\zonemusic\` instead. At load, ZMHelper uses the first of these folders that exists: `addons\ashita\zonemusic`, `addons\vanacore\zonemusic`, `addons\zonemusic`. It then writes a ready line (`0 -1 <tick>`) so ZoneMusic can see it is running before any music opens.
+Isolated tests may link the same source against an explicitly supplied x86 LuaJIT import library (`LUAJIT_TEST_DIR`). That test DLL is not distributed as the Windower DLL. Builds, self-process hook tests and ABI export checks do not establish compatibility inside the configured client; live qualification remains required. No client launch/reload is performed by build tools.
 
-ZoneMusic polls that file; a counter change means "the client just started track X", and ZoneMusic hands audio back to the game.
-
-## What it hooks
-
-On load it uses Microsoft Detours to attach observers to `fopen_s`, `_fsopen` and `fopen` in each loaded C runtime, and to kernel32 `CreateFileA` and `CreateFileW`. A repeat open of the same track is reported at most once per second. Every hook calls the original function first and returns its result unchanged. When the opened path is a `.bgw` file under a `music` folder, the hook writes the signal file. ZMHelper never alters paths, file contents or results, sends nothing to the server, reads no game memory and registers no commands. Unloading (`/unload zmhelper`) removes every hook.
-
-Detours chains hooks, so ZMHelper and XIPivot are designed to hook the same functions side by side. Not every load order has been tested.
-
-## Build
-
-Requires Visual Studio with MSVC C++20 and CMake supporting your Visual Studio generator. Visual Studio 2026 with CMake 4.4.0-rc2 was used for the 2026-11-01 build check; Visual Studio 2022 is the historical build target. Build 32-bit; FFXI is a 32-bit client. The Ashita SDK headers ship with Ashita in `<Ashita>/plugins/sdk`.
-
-```
-cmake -B build -A Win32 -DASHITA_SDK_DIR="<Ashita>/plugins/sdk"
-cmake --build build --config Release
-```
-
-GitHub Actions also builds it on every helper change (see `.github/workflows/build-zmhelper.yml`); the DLL is attached to each run and to tagged releases.
-
-Output: `build/Release/ZMHelper.dll`. Copy it to `<Ashita>/plugins/` and load it with `/load zmhelper` (add that line to your boot script to keep it permanent).
-
-## Credits and licenses
-
-- **Tsukasa** ([@Tsukasa-17](https://github.com/Tsukasa-17)) found why cutscene music didn't hand off on VanaCore (CatsEyeXI), wrote the fix, and proved it in game. ZMHelper 1.3's `CreateFileW` hook and wider read-access check are his work.
-- Microsoft Detours is vendored in `deps/detours` under the MIT license (`deps/detours/license.md`).
-- The hook layer follows XIPivot by Renee Koecher, which established which file APIs FFXI's music streaming uses.
-- The Ashita SDK headers are LGPL-3.0 and are not vendored; they come from your Ashita install.
-
-For Visual Studio 2026, configure from this helper directory with `cmake -B build -G "Visual Studio 18 2026" -A Win32 -DASHITA_SDK_DIR="<Ashita>/plugins/sdk"`, then build as above. Use a CMake version that lists this generator. The required SDK is external and is not included in this repository or ZIP.
+Original observer by MoonRise (Eldorin), with retained wide-file observation attribution to Tsukasa. Hook-layer reference and Windower Lua ABI reference: XIPivot by Renee Koecher. Microsoft Detours MIT and Lua SDK header notices are retained under deps/; no new license is assigned to addon code.

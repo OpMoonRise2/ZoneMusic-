@@ -176,7 +176,11 @@ end
 local function fit_text(text, max_w, size)
     if (text_width(text, size) <= max_w) then return text; end
     local cut = #text;
-    while (cut > 1 and text_width(text:sub(1, cut) .. '...', size) > max_w) do
+    while (cut > 0 and text_width(text:sub(1, cut) .. '...', size) > max_w) do
+        -- Remove a complete UTF-8 character before the next width query.
+        while cut > 1 and text:byte(cut) >= 128 and text:byte(cut) < 192 do
+            cut = cut - 1;
+        end
         cut = cut - 1;
     end
     return (text:sub(1, cut):gsub('%s+$', '')) .. '...';
@@ -454,7 +458,8 @@ local function draw_zone_list(ctx, catalog, h)
         imgui.InputText('##zm_search', gs.ui_search, 64);
     end
     if (ctx.show_empty_zones ~= nil) then
-        if (gs.ui_show_empty == nil) then gs.ui_show_empty = { ctx.show_empty_zones() }; end
+        gs.ui_show_empty = gs.ui_show_empty or {};
+        gs.ui_show_empty[1] = ctx.show_empty_zones();
         if (imgui.Checkbox('Show zones with no music', gs.ui_show_empty)) then
             ctx.set_show_empty_zones(gs.ui_show_empty[1]);
         end
@@ -467,6 +472,7 @@ local function draw_zone_list(ctx, catalog, h)
     local here = ctx.canonical_zone(ctx.current_zone());
     local dl = imgui.GetWindowDrawList();
 
+    local highlight = dl:ReserveRowHighlight(u32(C.cyan, 0.08));
     -- Zone counts per expansion for the section headers.
     local counts = {};
     for _, zone in ipairs(catalog.zones) do
@@ -504,7 +510,7 @@ local function draw_zone_list(ctx, catalog, h)
                     u32(C.cyan, 0.25), u32(C.cyan, 0.0), u32(C.cyan, 0.0), u32(C.cyan, 0.25));
                 dl:AddRectFilled({ x, y }, { x + px(2), y + px(24) }, u32(C.cyan));
             elseif (hovered) then
-                dl:AddRectFilled({ x, y }, { x + w, y + px(24) }, u32(C.cyan, 0.08));
+                highlight(x, y, w, px(24));
             end
 
             -- Right side first (id, then OFF tag or here-dot), so the name
@@ -754,7 +760,7 @@ end
 ------------------------------------------------------------
 -- Settings tab (hosts the classic pages)
 ------------------------------------------------------------
-local function nav_row(id, label, selected, w)
+local function nav_row(id, label, selected, w, highlight)
     local x, y = imgui.GetCursorScreenPos();
     local clicked = imgui.InvisibleButton(id, { w, px(26) });
     local hovered = imgui.IsItemHovered();
@@ -764,7 +770,7 @@ local function nav_row(id, label, selected, w)
             u32(C.cyan, 0.25), u32(C.cyan, 0.0), u32(C.cyan, 0.0), u32(C.cyan, 0.25));
         dl:AddRectFilled({ x, y }, { x + px(2), y + px(26) }, u32(C.cyan));
     elseif (hovered) then
-        dl:AddRectFilled({ x, y }, { x + w, y + px(26) }, u32(C.cyan, 0.08));
+        highlight(x, y, w, px(26));
     end
     text_at(dl, x + px(12), y + px(6), selected and u32({ 1, 1, 1, 1 }) or u32(C.text), label);
     return clicked;
@@ -896,8 +902,9 @@ local function draw_settings_tab(ctx, w, h)
     local sx, sy = imgui.GetCursorScreenPos();
     imgui.Dummy({ nw, px(22) });
     section_rule(dl, sx + px(2), sy + px(6), nw - px(2), 'Settings');
+    local highlight = dl:ReserveRowHighlight(u32(C.cyan, 0.08));
     for i, label in ipairs(SETTINGS_PAGES) do
-        if (nav_row('##zm_page' .. i, label, gs.ui_page == i - 1, nw)) then
+        if (nav_row('##zm_page' .. i, label, gs.ui_page == i - 1, nw, highlight)) then
             gs.ui_page = i - 1;
         end
     end
@@ -957,6 +964,29 @@ local function draw_settings_tab(ctx, w, h)
         draw_health(ctx, cw);
     else
         ctx.render_settings_page(gs.ui_page or 0, cw);
+        if ((gs.ui_page or 0) == 0 and ctx.ordinary_settings ~= nil) then
+            imgui.Spacing();
+            imgui.Separator();
+            local names, event_pause, zid, built_in, cinematic = ctx.ordinary_settings();
+            imgui.Text('Zone names');
+            for _, item in ipairs({ { 'Auto', 'auto' }, { 'English', 'english' }, { 'Japanese', 'japanese' } }) do
+                if (imgui.RadioButton(item[1] .. '##zm_names', names == item[2])) then ctx.set_names(item[2]); end
+                imgui.SameLine();
+            end
+            imgui.NewLine();
+            local pause = { event_pause };
+            if (imgui.Checkbox('Pause covers for cutscene events', pause)) then ctx.set_event_pause(pause[1]); end
+            if (zid ~= nil and zid > 0) then
+                if (built_in) then
+                    imgui.TextWrapped('Current zone is a built-in cinematic zone (always enabled).');
+                else
+                    local cinema = { cinematic };
+                    if (imgui.Checkbox('Cinematic events in current zone', cinema)) then ctx.set_cinematic(cinema[1]); end
+                end
+            else
+                imgui.Text('Current cinematic zone: unavailable');
+            end
+        end
     end
     imgui.Dummy({ 0, BOTTOM_GAP });
     end_child();
