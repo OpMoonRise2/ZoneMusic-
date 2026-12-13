@@ -2,6 +2,16 @@
 
 Dynamic zone and battle music for Ashita v4. Version **2.0.6**.
 
+## Editions
+
+This branch is the **VanaCore (CatsEyeXI)** edition. Download the addon ZIP from [Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases), not the source code archive.
+
+| Edition | Branch | Install into |
+| --- | --- | --- |
+| Ashita v4 | [`main`](https://github.com/OpMoonRise2/ZoneMusic-/tree/main) | `<Ashita>\addons\zonemusic\` |
+| VanaCore (CatsEyeXI) | [`vanacore`](https://github.com/OpMoonRise2/ZoneMusic-/tree/vanacore) | `<VanaCore>\addons\ashita\zonemusic\` |
+| Windower 4 | [`windower4`](https://github.com/OpMoonRise2/ZoneMusic-/tree/windower4) | `<Windower>\addons\zonemusic\` |
+
 ## Download and install the addon
 
 Download **ZoneMusic-2.0.6-addon.zip** from [GitHub Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases/latest). GitHub is the addon download and source-review location. This installation ZIP contains code, documentation and the helper plugin, without music recordings or DAT overlays.
