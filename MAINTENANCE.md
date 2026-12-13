@@ -1,8 +1,8 @@
-# Maintenance state
+﻿# Maintenance state
 
 ## Release 2.0.1
 
-`zonemusic.lua` owns track selection, playback and native-music handover; `zm_shadow.lua` owns Shadow Lord phase state; `zm_ui.lua` owns the GUI; `zm_doctor.lua` provides installation checks. Keep all four Lua files together. Audio and DAT overlays are separate Nexus assets; keep the Nexus download link in README.
+`zonemusic.lua` owns track selection, playback and native-music handover; `zm_shadow.lua` owns Shadow Lord phase state; `zm_ui.lua` owns the GUI; `zm_doctor.lua` provides installation checks. Keep all release Lua files together, including voice_duck.lua for shared audio holds. Audio and DAT overlays are separate Nexus assets; keep the Nexus download link in README.
 
 The 2026-10-18 handover investigation identified missing resident/battle IDs after an in-zone reload. The trace showed native music reopening handover 0.13 seconds after event completion and battle-track start. Missing fields now recover from persisted zone settings; fresh packet values take precedence. An intro score observed during the event is locked outside subsequent event windows for that visit. Zone/logout lifecycle resets the lock. Do not replace this with a global cutscene mute or a re-engagement counter.
 

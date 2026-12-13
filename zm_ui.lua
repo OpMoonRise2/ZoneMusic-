@@ -454,7 +454,8 @@ local function draw_zone_list(ctx, catalog, h)
         imgui.InputText('##zm_search', gs.ui_search, 64);
     end
     if (ctx.show_empty_zones ~= nil) then
-        if (gs.ui_show_empty == nil) then gs.ui_show_empty = { ctx.show_empty_zones() }; end
+        gs.ui_show_empty = gs.ui_show_empty or {};
+        gs.ui_show_empty[1] = ctx.show_empty_zones();
         if (imgui.Checkbox('Show zones with no music', gs.ui_show_empty)) then
             ctx.set_show_empty_zones(gs.ui_show_empty[1]);
         end
@@ -957,6 +958,29 @@ local function draw_settings_tab(ctx, w, h)
         draw_health(ctx, cw);
     else
         ctx.render_settings_page(gs.ui_page or 0, cw);
+        if ((gs.ui_page or 0) == 0 and ctx.ordinary_settings ~= nil) then
+            imgui.Spacing();
+            imgui.Separator();
+            local names, event_pause, zid, built_in, cinematic = ctx.ordinary_settings();
+            imgui.Text('Zone names');
+            for _, item in ipairs({ { 'Auto', 'auto' }, { 'English', 'english' }, { 'Japanese', 'japanese' } }) do
+                if (imgui.RadioButton(item[1] .. '##zm_names', names == item[2])) then ctx.set_names(item[2]); end
+                imgui.SameLine();
+            end
+            imgui.NewLine();
+            local pause = { event_pause };
+            if (imgui.Checkbox('Pause covers for cutscene events', pause)) then ctx.set_event_pause(pause[1]); end
+            if (zid ~= nil and zid > 0) then
+                if (built_in) then
+                    imgui.TextWrapped('Current zone is a built-in cinematic zone (always enabled).');
+                else
+                    local cinema = { cinematic };
+                    if (imgui.Checkbox('Cinematic events in current zone', cinema)) then ctx.set_cinematic(cinema[1]); end
+                end
+            else
+                imgui.Text('Current cinematic zone: unavailable');
+            end
+        end
     end
     imgui.Dummy({ 0, BOTTOM_GAP });
     end_child();

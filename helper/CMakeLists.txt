@@ -48,6 +48,21 @@ target_compile_definitions(ZMHelper PRIVATE
     WIN32 _WINDOWS _USRDLL NOMINMAX WIN32_LEAN_AND_MEAN
 )
 
+if(MSVC)
+    target_compile_options(ZMHelper PRIVATE /EHsc)
+endif()
+
+option(ZMHELPER_BUILD_TESTS "Build isolated transaction-handle tests" OFF)
+if(ZMHELPER_BUILD_TESTS)
+    enable_testing()
+    add_executable(zmhelper_thread_tests tests/thread_transaction_tests.cpp)
+    target_include_directories(zmhelper_thread_tests PRIVATE src deps/detours)
+    if(MSVC)
+        target_compile_options(zmhelper_thread_tests PRIVATE /EHsc)
+    endif()
+    add_test(NAME zmhelper_thread_tests COMMAND zmhelper_thread_tests)
+endif()
+
 set_target_properties(ZMHelper PROPERTIES
     OUTPUT_NAME "ZMHelper"
     PREFIX ""

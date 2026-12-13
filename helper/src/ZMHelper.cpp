@@ -1,5 +1,5 @@
 /*
- * ZMHelper v1.3 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
+ * ZMHelper v1.4 — ZoneMusic engine-music sentinel (Ashita v4 plugin)
  *
  * PROBLEM THIS SOLVES:
  *   FFXI cutscene scores can be started by CLIENT-SIDE event scripts with
@@ -60,6 +60,7 @@
 #include <cstring>
 
 #include "detours.h"
+#include "ThreadTransaction.h"
 
 /* ---------------------------------------------------------------------- */
 /* signal state                                                            */
@@ -70,6 +71,9 @@ static bool             g_lockInit = false;
 static char             g_signalPath[MAX_PATH] = { 0 };
 static volatile LONG    g_counter = 0;
 static bool             g_hooked = false;
+static bool             g_sessionActive = false;
+static DWORD            g_processId = 0;
+static FILETIME         g_processCreated = {};
 
 /* kernel32's real CreateFileA — resolved via GetProcAddress, also used to
  * write the signal file so our writes never re-enter any detour chain. */
@@ -164,10 +168,14 @@ static bool write_signal_line(LONG counter, int musicId)
         return false;
 
     bool ok = false;
-    char buf[64];
+    char buf[160];
     const int blen = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                                 "%ld %d %lu\n", counter, musicId,
-                                 static_cast<unsigned long>(GetTickCount()));
+                                 "%ld %d %lu %lu %lu %lu %d\n", counter, musicId,
+                                 static_cast<unsigned long>(GetTickCount()),
+                                 static_cast<unsigned long>(g_processId),
+                                 static_cast<unsigned long>(g_processCreated.dwHighDateTime),
+                                 static_cast<unsigned long>(g_processCreated.dwLowDateTime),
+                                 g_sessionActive ? 1 : 0);
     if (blen > 0)
     {
         DWORD written = 0;
@@ -188,6 +196,12 @@ static void write_signal(int musicId)
         return;
 
     EnterCriticalSection(&g_lock);
+
+    if (!g_sessionActive)
+    {
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
 
     /* The client re-opens a playing track about every 0.2s. Write a new id
      * right away; write a repeat of the same id at most once per second.
@@ -315,39 +329,7 @@ static HANDLE WINAPI dCreateFileW(LPCWSTR path, DWORD access, DWORD share,
  * current thread — patching CreateFileA mid-game while loader threads were
  * inside it crashed on zone-in. This walks the whole process.
  */
-static void update_all_threads(void)
-{
-    const DWORD pid = GetCurrentProcessId();
-    const DWORD self = GetCurrentThreadId();
-
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE)
-        return;
-
-    THREADENTRY32 te;
-    te.dwSize = sizeof(te);
-    if (Thread32First(snap, &te))
-    {
-        do
-        {
-            if (te.th32OwnerProcessID == pid && te.th32ThreadID != self)
-            {
-                HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT,
-                                       FALSE, te.th32ThreadID);
-                if (th != nullptr)
-                {
-                    /* Detours takes ownership semantics for the update; it
-                     * suspends/resumes and adjusts contexts on commit. The
-                     * handle must stay valid through the transaction, so we
-                     * intentionally leak it until process exit — these are
-                     * two transactions per session, not a hot path. */
-                    DetourUpdateThread(th);
-                }
-            }
-        } while (Thread32Next(snap, &te));
-    }
-    CloseHandle(snap);
-}
+// ThreadTransaction owns all enumerated handles through commit/abort.
 
 /* ---------------------------------------------------------------------- */
 /* plugin                                                                  */
@@ -363,7 +345,7 @@ public:
     const char* GetAuthor(void) const override      { return "MoonRise"; }
     const char* GetDescription(void) const override { return "ZoneMusic engine-music sentinel: reports every music track the FFXI client starts (including client-side cutscene scores) via a signal file."; }
     const char* GetLink(void) const override        { return "https://github.com/MoonRise"; }
-    double      GetVersion(void) const override     { return 1.3; }
+    double      GetVersion(void) const override     { return 1.4; }
 
     uint32_t GetFlags(void) const override
     {
@@ -380,6 +362,11 @@ public:
 
         InitializeCriticalSection(&g_lock);
         g_lockInit = true;
+        g_sessionActive = false;
+        g_processId = GetCurrentProcessId();
+        FILETIME exited, kernel, user;
+        const bool identityOk = GetProcessTimes(GetCurrentProcess(), &g_processCreated,
+                                               &exited, &kernel, &user) != FALSE;
 
         resolve_signal_path(core->GetInstallPath());
 
@@ -392,9 +379,7 @@ public:
             g_createfilew_real = (pFnCreateFileW)GetProcAddress(k32, "CreateFileW");
         }
 
-        /* ready line: counter 0, music -1. ZoneMusic ignores it for
-         * handoff but uses it to confirm the helper is running. */
-        const bool signalOk = (g_realCreateFileA != nullptr) && write_signal_line(0, -1);
+        // An active ready record is published only after hook attach succeeds.
 
         /* collect fopen_s / _fsopen / fopen from every loaded CRT flavor —
          * the game's music streamer uses ONE of these; we take them all so
@@ -432,25 +417,32 @@ public:
         }
 
         /* attach everything in one thread-safe transaction */
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-        update_all_threads();
-
-        for (int i = 0; i < g_fopen_s_count; ++i)
-            DetourAttach(&(PVOID&)g_fopen_s_real[i], g_fopen_s_thunks[i]);
-        for (int i = 0; i < g_fsopen_count; ++i)
-            DetourAttach(&(PVOID&)g_fsopen_real[i], g_fsopen_thunks[i]);
-        for (int i = 0; i < g_fopen_count; ++i)
-            DetourAttach(&(PVOID&)g_fopen_real[i], g_fopen_thunks[i]);
-        if (g_createfile_real != nullptr)
-            DetourAttach(&(PVOID&)g_createfile_real, (PVOID)dCreateFileA);
-        if (g_createfilew_real != nullptr)
-            DetourAttach(&(PVOID&)g_createfilew_real, (PVOID)dCreateFileW);
-
-        g_hooked = (DetourTransactionCommit() == NO_ERROR);
+        {
+            ThreadTransaction transaction;
+            LONG result = transaction.Begin();
+            if (result == NO_ERROR)
+            {
+                for (int i = 0; i < g_fopen_s_count; ++i)
+                    DetourAttach(&(PVOID&)g_fopen_s_real[i], g_fopen_s_thunks[i]);
+                for (int i = 0; i < g_fsopen_count; ++i)
+                    DetourAttach(&(PVOID&)g_fsopen_real[i], g_fsopen_thunks[i]);
+                for (int i = 0; i < g_fopen_count; ++i)
+                    DetourAttach(&(PVOID&)g_fopen_real[i], g_fopen_thunks[i]);
+                if (g_createfile_real != nullptr)
+                    DetourAttach(&(PVOID&)g_createfile_real, (PVOID)dCreateFileA);
+                if (g_createfilew_real != nullptr)
+                    DetourAttach(&(PVOID&)g_createfilew_real, (PVOID)dCreateFileW);
+                result = transaction.Commit();
+            }
+            g_hooked = result == NO_ERROR;
+        }
+        EnterCriticalSection(&g_lock);
+        g_sessionActive = g_hooked && identityOk;
+        const bool signalOk = g_realCreateFileA != nullptr && write_signal_line(0, -1);
+        LeaveCriticalSection(&g_lock);
 
         _snprintf_s(m_report, sizeof(m_report), _TRUNCATE,
-                    "ZMHelper v1.3 %s — signal: %s (%s) — hooked: kernel32:CreateFileA%s %s",
+                    "ZMHelper v1.4 %s — signal: %s (%s) — hooked: kernel32:CreateFileA%s %s",
                     g_hooked ? "active" : "FAILED TO ATTACH",
                     g_signalPath, signalOk ? "ok" : "WRITE FAILED",
                     g_createfilew_real ? " kernel32:CreateFileW" : "",
@@ -472,11 +464,19 @@ public:
 
     void Release(void) override
     {
+        if (g_lockInit)
+        {
+            EnterCriticalSection(&g_lock);
+            g_sessionActive = false;
+            if (g_realCreateFileA != nullptr)
+                write_signal_line(InterlockedIncrement(&g_counter), -1);
+            LeaveCriticalSection(&g_lock);
+        }
         if (g_hooked)
         {
-            DetourTransactionBegin();
-            DetourUpdateThread(GetCurrentThread());
-            update_all_threads();
+            ThreadTransaction transaction;
+            if (transaction.Begin() != NO_ERROR)
+                return;
 
             for (int i = 0; i < g_fopen_s_count; ++i)
                 DetourDetach(&(PVOID&)g_fopen_s_real[i], g_fopen_s_thunks[i]);
@@ -489,7 +489,8 @@ public:
             if (g_createfilew_real != nullptr)
                 DetourDetach(&(PVOID&)g_createfilew_real, (PVOID)dCreateFileW);
 
-            DetourTransactionCommit();
+            if (transaction.Commit() != NO_ERROR)
+                return;
             g_hooked = false;
         }
         if (g_lockInit)

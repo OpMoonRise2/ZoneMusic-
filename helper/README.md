@@ -1,6 +1,6 @@
 # ZMHelper — ZoneMusic engine-music sentinel
 
-Ashita v4 plugin, version 1.3. This folder contains the published source accompanying the existing `ZMHelper.dll` in the repository root. A Win32 Release build succeeds; exact correspondence to the existing binary is not independently established. See [verification state](../COMPLIANCE.md).
+Ashita v4 plugin, version 1.4. The repair branch's root `ZMHelper.dll` is rebuilt from this source. Offline build and lifecycle tests do not establish live hook compatibility. See the remediation verification report before deployment.
 
 ## What it does
 
@@ -8,12 +8,14 @@ FFXI cutscene scores can be started by client-side event scripts with no network
 
 ```
 <Ashita>\addons\zonemusic\engine_music.signal
-format: "<counter> <music_id> <tickcount>"
+format: "<counter> <music_id> <tickcount> <pid> <creation_high> <creation_low> <active>"
 ```
 
-On VanaCore the file goes in `<VanaCore>\addons\ashita\zonemusic\` instead. At load, ZMHelper uses the first of these folders that exists: `addons\ashita\zonemusic`, `addons\vanacore\zonemusic`, `addons\zonemusic`. It then writes a ready line (`0 -1 <tick>`) so ZoneMusic can see it is running before any music opens.
+On VanaCore the file goes in `<VanaCore>\addons\ashita\zonemusic\` instead. At load, ZMHelper uses the first of these folders that exists: `addons\ashita\zonemusic`, `addons\vanacore\zonemusic`, `addons\zonemusic`. A ready line has music ID -1. Active is 1 only after hook attachment and process-identity acquisition succeed; normal release writes active 0. The two creation fields are the exact DWORD halves from GetProcessTimes. ZoneMusic compares PID and creation time with its own process before trusting presence. Legacy three-field readers retain the leading fields; legacy writers cannot establish persistent helper health merely by leaving a readable file.
 
 ZoneMusic polls that file; a counter change means "the client just started track X", and ZoneMusic hands audio back to the game.
+
+Thread handles used by Detours remain owned until transaction commit or abort, then close. Configure with `-DZMHELPER_BUILD_TESTS=ON` and run `ctest --test-dir build -C Release --output-on-failure` for isolated handle-ownership tests. These replace OS hook operations with stubs. Failure to detach safely during host DLL unloading remains a separate unresolved lifecycle risk; these tests do not demonstrate live unloading safety.
 
 ## What it hooks
 
