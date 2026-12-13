@@ -1436,12 +1436,26 @@ static void detour_free_unused_trampoline_regions()
 //
 struct DetourThread
 {
+    // Local maintenance patch: transaction bookkeeping must not acquire the
+    // process heap while an enlisted thread may be suspended holding it.
+    static void* operator new(size_t size) noexcept {
+        return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }
+    static void operator delete(void* value) noexcept {
+        if (value) VirtualFree(value, 0, MEM_RELEASE);
+    }
     DetourThread *      pNext;
     HANDLE              hThread;
 };
 
 struct DetourOperation
 {
+    static void* operator new(size_t size) noexcept {
+        return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }
+    static void operator delete(void* value) noexcept {
+        if (value) VirtualFree(value, 0, MEM_RELEASE);
+    }
     DetourOperation *   pNext;
     BOOL                fIsRemove;
     PBYTE *             ppbPointer;

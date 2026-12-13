@@ -1,14 +1,15 @@
-addon.name      = 'ZoneMusic';
-addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.6';
-addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
-addon.link      = '';
-
-require('common');
-local chat = require('chat');
-local ffi = require('ffi');
-local imgui = require('imgui');
-local settings = require('settings');
+_addon.name = 'ZoneMusic';
+_addon.author = 'MoonRise (Eldorin)';
+_addon.version = '0.1.0-windower4-alpha';
+_addon.commands = {'zonemusic', 'zm'};
+local host = require('zm_host');
+local addon = {name=_addon.name,author=_addon.author,version=_addon.version,path=host.addon_path};
+local platform = require('platform_native');
+local bit = require('bit');
+local settings, chat, print = host.preferences, host.chat, host.print;
+-- Windower 4: Ashita's ImGui window code runs on crystal_imgui (zm_window.lua).
+local zm_window = require('zm_window');
+local imgui = zm_window.imgui;
 
 -- The window lives in zm_ui.lua. A missing or broken copy must not take the
 -- music down with it, so the require is protected and a bare fallback
@@ -22,14 +23,14 @@ local zm_ui = (function()
         render = function(ctx)
             if (imgui.Begin('ZoneMusic##zm_fallback', ctx.gui_state.is_open)) then
                 imgui.TextColored({ 1.0, 0.55, 0.45, 1.0 }, 'The ZoneMusic window could not load (zm_ui.lua).');
-                imgui.TextWrapped('Music still works. Reinstall the addon so zm_ui.lua sits next to zonemusic.lua, then type /addon reload zonemusic.');
+                imgui.TextWrapped('Music still works. Reinstall the addon so zm_ui.lua sits next to zonemusic.lua, then type //lua reload zonemusic.');
                 imgui.TextWrapped('Details: ' .. reason);
             end
             imgui.End();
         end,
     };
 end)();
-
+host.start_helper();
 -- Seed math.random ONCE at addon load. Lua 5.1's PRNG starts in a fixed
 -- deterministic state per Lua state init; without an explicit seed, every
 -- addon reload produces the identical sequence. The previous seed call
@@ -61,7 +62,8 @@ local function get_vana_hour()
 end
 
 -- 1. Configuration
-local default_settings = T{
+local default_settings = {
+    window_w=700,window_h=560,
     enabled = true,
     low_hp_threshold = 25,
     battle_delay = 3.0,  -- 3 seconds default for better mob chaining
@@ -139,7 +141,7 @@ local jukebox = {
     last_vol = -1,      -- set_volume dedupe
     last_poll = 0,
     catalog = nil,      -- built lazily the first time the window opens
-    ui = nil,           -- context table handed to zm_ui.render
+    ui = nil,
     errors = {},        -- source -> { count, first, last }, see report_error
     quiet_until = os.clock() + 15,
     settings_repairs = {},
@@ -157,7 +159,7 @@ function jukebox.sanitize_settings(cfg)
     local fixed = {};
     local function num(key, lo, hi, default)
         local v = tonumber(cfg[key]);
-        if (v == nil) then
+        if (v == nil or v ~= v or v == math.huge or v == -math.huge) then
             cfg[key] = default;
             table.insert(fixed, string.format('%s was not a number; reset to %s', key, tostring(default)));
         elseif (v < lo or v > hi) then
@@ -185,15 +187,39 @@ function jukebox.sanitize_settings(cfg)
     num('idle_replay_delay', 0, 3600, 0);
     num('fade_duration', 0.1, 10, 1.5);
     num('duck_percent', 0, 100, 35);
+    num('duck_fade_speed', 0.01, 10, 0.3);
+    num('duck_hold_time', 0, 60, 2.5);
     num('battle_resume_window', 10, 600, 60);
     num('battle_mode', 0, 2, 0);
     num('ui_scale', jukebox.UI_SCALE_MIN, jukebox.UI_SCALE_MAX, 100);
     for _, key in ipairs({ 'enabled', 'enable_battle', 'enable_lowhp', 'enable_fade', 'enable_duck' }) do
         flag(key, true);
     end
+    for _, key in ipairs({ 'enable_zone', 'enable_idle_replay', 'enable_fishing', 'enable_moghouse', 'enable_chocobo', 'pause_on_event' }) do flag(key, true); end
+    for _, key in ipairs({ 'enable_nm', 'random_battle', 'battle_dynamic', 'show_debug', 'show_empty_zones' }) do flag(key, false); end
+    cfg.battle_mode = math.floor(cfg.battle_mode);
     list('disabled_zones');
     list('zone_bgm');
     list('cinematic_zones');
+    for _, key in ipairs({ 'disabled_zones', 'cinematic_zones' }) do
+        for zid, value in pairs(cfg[key]) do
+            if (value ~= true) then cfg[key][zid] = nil; table.insert(fixed, key .. ': removed invalid flag'); end
+        end
+    end
+    for zid, tracks in pairs(cfg.zone_bgm) do
+        if (type(tracks) ~= 'table') then
+            cfg.zone_bgm[zid] = nil; table.insert(fixed, 'zone_bgm: removed invalid zone entry');
+        else
+            for _, slot in ipairs({ 'day', 'night', 'solo', 'party', 'mount' }) do
+                local id = tonumber(tracks[slot]);
+                if (id ~= nil and id == id and id >= 0 and id <= 65535 and id == math.floor(id)) then
+                    tracks[slot] = id;
+                elseif (tracks[slot] ~= nil) then
+                    tracks[slot] = nil; table.insert(fixed, 'zone_bgm: removed invalid track');
+                end
+            end
+        end
+    end
     if (cfg.zone_names ~= 'auto' and cfg.zone_names ~= 'english' and cfg.zone_names ~= 'japanese') then
         table.insert(fixed, 'zone_names was ' .. tostring(cfg.zone_names) .. '; reset to auto');
         cfg.zone_names = 'auto';
@@ -205,61 +231,17 @@ jukebox.settings_repairs = jukebox.sanitize_settings(music_config);
 -- The sounds folder, found through addon.path so a renamed addon folder
 -- (zonemusic-main, ZoneMusic (1), ...) keeps working. Falls back to the
 -- standard location if the path is not available.
-function jukebox.sounds_dir()
-    if (jukebox.sounds_cache ~= nil) then return jukebox.sounds_cache; end
-    local standard = AshitaCore:GetInstallPath() .. 'addons\\zonemusic\\sounds\\';
-    local found = standard;
-    if (addon ~= nil and type(addon.path) == 'string' and addon.path ~= '') then
-        -- Accept either the folder or the script's own path.
-        local base = addon.path:gsub('/', '\\'):gsub('[^\\]+%.lua$', ''):gsub('\\+$', '');
-        -- addon.path can arrive as 'C:\Ashita\\addons\...'; collapse the
-        -- doubled separator so reports and error messages read cleanly.
-        local candidate = (base .. '\\sounds\\'):gsub('\\+', '\\');
-        -- Trust it only if it actually holds music; otherwise keep the
-        -- standard location.
-        if (#jukebox.list_dir(candidate, '*.mp3') + #jukebox.list_dir(candidate, '*.wav') > 0) then
-            found = candidate;
-        end
-    end
-    jukebox.sounds_cache = found;
-    return found;
-end
+function jukebox.sounds_dir() return host.addon_path .. 'sounds\\'; end
 
--- Where ZMHelper may write engine_music.signal, most likely first: the
--- addon's own folder (covers VanaCore's addons\ashita\zonemusic\ and
--- renamed folders), then the standard Ashita addons\zonemusic\.
-function jukebox.signal_candidates()
-    local list, seen = {}, {};
-    local function add(p)
-        p = p:gsub('/', '\\'):gsub('\\+', '\\');
-        local key = p:lower();
-        if (not seen[key]) then seen[key] = true; list[#list + 1] = p; end
-    end
-    if (addon ~= nil and type(addon.path) == 'string' and addon.path ~= '') then
-        local base = addon.path:gsub('/', '\\'):gsub('[^\\]+%.lua$', ''):gsub('\\+$', '');
-        add(base .. '\\engine_music.signal');
-    end
-    pcall(function()
-        add(AshitaCore:GetInstallPath() .. '\\addons\\zonemusic\\engine_music.signal');
-    end);
-    return list;
-end
+function jukebox.signal_candidates() return {host.addon_path .. 'engine_music.signal'}; end
 
--- Log an error the first time a part of the addon fails, and tell the player
--- once, instead of failing silently inside a pcall every frame.
 function jukebox.report_error(source, err)
     local entry = jukebox.errors[source];
     if (entry == nil) then
         entry = { count = 0, first = tostring(err), announced = false };
         jukebox.errors[source] = entry;
-        pcall(function()
-            local f = io.open(AshitaCore:GetInstallPath() .. 'logs\\zonemusic_errors.log', 'a');
-            if (f ~= nil) then
-                f:write(string.format('[%s] ZoneMusic %s | %s | %s\n',
-                    os.date('%Y-%m-%d %H:%M:%S'), tostring(addon.version), source, tostring(err)));
-                f:close();
-            end
-        end);
+        host.write_diagnostic('zonemusic_errors.log', string.format('[%s] ZoneMusic %s | %s | %s\n',
+            os.date('%Y-%m-%d %H:%M:%S'), tostring(addon.version), source, tostring(err)));
     end
     -- The first seconds after load see half-built game state (no player,
     -- zoning); those land in the log only. Later failures are announced
@@ -315,7 +297,8 @@ local gui_state = {
 };
 
 -- Ducking state
-local duck_signal_file = string.format('%saddons\\voice_duck_signal.txt', AshitaCore:GetInstallPath());
+local duck_signal_file = string.format('%saddons\\voice_duck_signal.txt', host.root);
+local voice_duck = require('voice_duck').new(host.root, 'zonemusic');
 local duck_current_vol = 1.0;  -- Multiplier: 1.0 = full, 0.35 = ducked
 local duck_target_vol = 1.0;
 local last_duck_check = 0;
@@ -337,6 +320,12 @@ settings.register('settings', 'zonemusic_settings_update', function(new_settings
     gui_state.use_battle[1] = music_config.enable_battle;
     gui_state.use_nm[1] = music_config.enable_nm;
     gui_state.use_lowhp[1] = music_config.enable_lowhp;
+    gui_state.use_fishing[1] = music_config.enable_fishing;
+    gui_state.use_moghouse[1] = music_config.enable_moghouse;
+    gui_state.use_chocobo[1] = music_config.enable_chocobo;
+    gui_state.ui_show_empty = { music_config.show_empty_zones };
+    jukebox.catalog = nil;
+    jukebox.owns_cache = nil;
     gui_state.battle_mode[1] = music_config.battle_mode or 0;
     gui_state.random_battle[1] = music_config.random_battle or false;
     gui_state.volume[1] = math.floor((music_config.volume or 500) / 10);
@@ -346,85 +335,30 @@ settings.register('settings', 'zonemusic_settings_update', function(new_settings
     gui_state.duck_pct[1] = music_config.duck_percent or 35;
     gui_state.battle_dynamic[1] = music_config.battle_dynamic or false;
     gui_state.battle_resume_window[1] = music_config.battle_resume_window or 60;
+    if (jukebox.set_fade_enabled ~= nil) then jukebox.set_fade_enabled(music_config.enable_fade); end
 end);
 
 -- 2. Audio Setup
-ffi.cdef[[ 
-    uint32_t mciSendStringA(const char* lpstrCommand, char* lpstrReturnString, uint32_t uReturnLength, void* hwndCallback);
-]]
-local winmm = ffi.load('winmm');
-
--- Each declaration is wrapped so a clash with another declaration cannot
--- stop the addon from loading; the callers fall back when one is missing.
-pcall(ffi.cdef, [[
-    uint32_t mciGetErrorStringA(uint32_t error, char* text, uint32_t length);
-]]);
-pcall(ffi.cdef, [[
-    int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char* src, int srclen, wchar_t* dst, int dstlen);
-    int WideCharToMultiByte(unsigned int cp, unsigned long flags, const wchar_t* src, int srclen, char* dst, int dstlen, const char* def, int* used);
-]]);
-pcall(ffi.cdef, [[
-    typedef struct { uint32_t lo; uint32_t hi; } ZM_FILETIME;
-    typedef struct {
-        uint32_t attributes;
-        ZM_FILETIME created; ZM_FILETIME accessed; ZM_FILETIME written;
-        uint32_t size_high; uint32_t size_low; uint32_t reserved0; uint32_t reserved1;
-        char name[260]; char alt_name[14];
-    } ZM_FIND_DATA;
-    void* FindFirstFileA(const char* pattern, ZM_FIND_DATA* data);
-    int FindNextFileA(void* handle, ZM_FIND_DATA* data);
-    int FindClose(void* handle);
-]]);
+local winmm = platform;
 
 -- Audio handles are per process, so an addon that crashed without unloading
 -- leaves them open and the next "open ... alias" fails. Close them first.
 for _, alias in ipairs({ 'bard_zone', 'bard_battle', 'zm_preview', 'zm_probe' }) do
-    winmm.mciSendStringA('close ' .. alias, nil, 0, nil);
+    winmm.send('close ' .. alias, nil, 0, nil);
 end
 
 -- Windows' own text for an MCI error code ("The specified file was not
 -- found", ...), so error messages mean something to players.
 function jukebox.mci_error(code)
-    local ok, text = pcall(function()
-        local buf = ffi.new('char[256]');
-        if (winmm.mciGetErrorStringA(code, buf, 256) ~= 0) then return ffi.string(buf); end
-        return nil;
-    end);
-    if (ok and text ~= nil and text ~= '') then
-        return string.format('%s (MCI %s)', text, tostring(code));
-    end
-    return 'MCI error ' .. tostring(code);
+    return string.format('%s (MCI %s)', winmm.error_string(code), tostring(code));
 end
-
--- Files (or, with want_dirs, sub-folders) in dir matching pattern, as
--- { name, size, mtime } with mtime a comparable number. Uses the Windows
--- file API, which is fast and never flashes a console window; falls back to
--- 'dir /b' (names only) if the FFI declarations are unavailable.
 function jukebox.list_dir(dir, pattern, want_dirs)
+    local entries, error_code = platform.native.list_dir(dir, pattern);
+    if error_code ~= 0 then error('Directory enumeration failed: '..tostring(error_code)); end
     local out = {};
-    local ok = pcall(function()
-        local data = ffi.new('ZM_FIND_DATA[1]');
-        local handle = ffi.C.FindFirstFileA(dir .. pattern, data);
-        if (tonumber(ffi.cast('intptr_t', handle)) == -1) then return; end
-        repeat
-            local d = data[0];
-            local is_dir = bit.band(d.attributes, 0x10) ~= 0;
-            local name = ffi.string(d.name);
-            if (is_dir == (want_dirs == true) and name ~= '.' and name ~= '..') then
-                table.insert(out, {
-                    name = name,
-                    size = d.size_high * 4294967296 + d.size_low,
-                    mtime = d.written.hi * 4294967296 + d.written.lo,
-                });
-            end
-        until (ffi.C.FindNextFileA(handle, data) == 0);
-        ffi.C.FindClose(handle);
-    end);
-    if (ok) then return out; end
-    local handle = io.popen('dir /b ' .. (want_dirs and '/ad ' or '/a-d ') .. '"' .. dir .. pattern .. '" 2>nul');
-    if (handle ~= nil) then
-        for name in handle:lines() do table.insert(out, { name = name }); end
-        handle:close();
+    for _, entry in ipairs(entries) do
+        local is_dir = bit.band(entry.attributes, 16) ~= 0;
+        if is_dir == (want_dirs == true) then out[#out+1] = entry; end
     end
     return out;
 end
@@ -629,7 +563,7 @@ local zm_log_path = nil;
 local function zm_debug(msg)
     if (zm_log_path == nil) then
         local ok, p = pcall(function()
-            return AshitaCore:GetInstallPath() .. '\\logs\\zonemusic_cutscene.log';
+            return host.root .. '\\logs\\zonemusic_cutscene.log';
         end);
         zm_log_path = (ok and p) and p or 'zonemusic_cutscene.log';
     end
@@ -655,7 +589,6 @@ end
 -- now plays through ALL events by default. The ONLY pause trigger is a
 -- genuine (non-injected) 0x05F carrying a non-resident track, handled
 -- instantly inside packet_in so the WAV is silent before the engine track
--- starts. Identical behavior on retail and LSB-derived servers: the packet
 -- either arrives or it doesn't.
 local handoff = {
     active = false,      -- true while the engine owns audio (genuine event music seen)
@@ -1653,6 +1586,7 @@ end
 -- Master coverage gate. Returns true if the addon should control
 -- audio in this zone; false = stay hands-off, engine plays.
 local function zone_is_covered_expansion(zone_id)
+    if (not host.helper_ready and not host.restoring) or not host.resident_ready(zone_id) then return false; end
     -- With the addon switched off it controls nothing, so zone-in leaves
     -- the engine's music slots alone and event handling stays hands-off.
     if (music_config.enabled == false) then return false; end
@@ -1958,26 +1892,27 @@ local BGW_NAMES = {
 };
 
 local function suppress_engine_bgm_in_zone_packet(e)
+    jukebox.native_owned = {};
     -- Zone id sits at offset 0x30 (uint16). Read directly from the
     -- packet so we don't depend on the memory manager being updated yet.
-    local incoming_zone_id = struct.unpack('H', e.data, 0x30 + 1);
+    local incoming_zone_id = host.read_uint('H', e.data, 0x30 + 1);
 
     -- Mog House flag at offset 0x80: nonzero when entering Mog House
     -- overlay. The actual Mog House music is NOT in 0x0A's music slots
     -- though — it gets sent as a runtime 0x05F packet referencing
     -- music126.bgw. That's handled by the 0x05F blocker below.
-    local moghouse_flag = struct.unpack('b', e.data, 0x80 + 1);
-    local entering_moghouse = (moghouse_flag ~= 0);
+    local moghouse_flag = host.read_uint('b', e.data, 0x80 + 1);
+    local entering_moghouse = (moghouse_flag == 1);
 
     -- Always record the engine's resident music IDs, even in zones the addon
     -- leaves alone. A zone the player disabled needs them later if it gets
     -- re-enabled mid-zone (and vice versa, to hand the engine its music back).
     pcall(function()
-        saved_bgm_ids.day   = struct.unpack('H', e.data, ENGINE_BGM_OFFSETS.day   + 1);
-        saved_bgm_ids.night = struct.unpack('H', e.data, ENGINE_BGM_OFFSETS.night + 1);
-        saved_bgm_ids.solo  = struct.unpack('H', e.data, ENGINE_BGM_OFFSETS.solo  + 1);
-        saved_bgm_ids.party = struct.unpack('H', e.data, ENGINE_BGM_OFFSETS.party + 1);
-        saved_bgm_ids.mount = struct.unpack('H', e.data, ENGINE_BGM_OFFSETS.mount + 1);
+        saved_bgm_ids.day   = host.read_uint('H', e.data, ENGINE_BGM_OFFSETS.day   + 1);
+        saved_bgm_ids.night = host.read_uint('H', e.data, ENGINE_BGM_OFFSETS.night + 1);
+        saved_bgm_ids.solo  = host.read_uint('H', e.data, ENGINE_BGM_OFFSETS.solo  + 1);
+        saved_bgm_ids.party = host.read_uint('H', e.data, ENGINE_BGM_OFFSETS.party + 1);
+        saved_bgm_ids.mount = host.read_uint('H', e.data, ENGINE_BGM_OFFSETS.mount + 1);
     end);
 
     -- Persist the fresh capture (see store_zone_bgm comment).
@@ -1991,17 +1926,18 @@ local function suppress_engine_bgm_in_zone_packet(e)
     end
 
     local should_suppress = has_zonemusic_assets(incoming_zone_id)
-                         or (entering_moghouse and file_exists("moghouse.wav"));
+                         or (entering_moghouse and music_config.enable_moghouse ~= false and file_exists("moghouse.wav"));
 
     if (not should_suppress) then
         return;
     end
 
-    ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.day,   0, 16);
-    ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.night, 0, 16);
-    ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.solo,  0, 16);
-    ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.party, 0, 16);
-    ashita.bits.pack_be(e.data_modified_raw, 0, ENGINE_BGM_OFFSETS.mount, 0, 16);
+    host.write_u16(e, ENGINE_BGM_OFFSETS.day, 0);
+    host.write_u16(e, ENGINE_BGM_OFFSETS.night, 0);
+    host.write_u16(e, ENGINE_BGM_OFFSETS.solo, 0);
+    host.write_u16(e, ENGINE_BGM_OFFSETS.party, 0);
+    host.write_u16(e, ENGINE_BGM_OFFSETS.mount, 0);
+    for slot = 0, 4 do jukebox.native_owned[slot] = true; end
 end
 
 -- 5. The DJ Logic
@@ -2009,9 +1945,9 @@ end
 -- per-function upvalue limit in update_music.
 jukebox.shadow = require('zm_shadow').new();
 function jukebox.shadow_track()
-    local party = AshitaCore:GetMemoryManager():GetParty();
+    local party = host.party;
     local zone = party:GetMemberZone(0);
-    local player = GetPlayerEntity();
+    local player = host.player();
     if (zone ~= 165) then
         jukebox.shadow:reset();
         jukebox.shadow_reset_intro();
@@ -2026,7 +1962,7 @@ function jukebox.shadow_track()
         jukebox.shadow_poll = now + 0.25;
         local boss = nil;
         for i = 0, 2303 do
-            local ent = GetEntity(i);
+            local ent = host.entity(i);
             local key = jukebox.boss_key(ent);
             if (ent ~= nil and (key == 'Shadow Lord' or key == 'The Shadow Lord')
                 and ent.Status == 1 and (ent.HPPercent == nil or ent.HPPercent > 0)) then
@@ -2040,13 +1976,13 @@ function jukebox.shadow_track()
 end
 
 local function get_desired_track()
-    local player_ent = GetPlayerEntity();
+    local player_ent = host.player();
     if (player_ent == nil) then 
         current_state = "Loading...";
         return ""; 
     end
 
-    local party = AshitaCore:GetMemoryManager():GetParty();
+    local party = host.party;
     local status = player_ent.Status; 
     local zone_id = party:GetMemberZone(0);
     local hp_per  = party:GetMemberHPPercent(0);
@@ -2080,7 +2016,7 @@ local function get_desired_track()
         local party_in_battle = false;
         
         for j = 0, 2303 do
-            local ent = GetEntity(j);
+            local ent = host.entity(j);
             if (ent ~= nil and ent.ServerId ~= nil) then
                 if (party_server_ids[ent.ServerId]) then
                     if (ent.Status == 1) then
@@ -2393,7 +2329,7 @@ local function get_desired_track()
                     local matched_boss_name = nil;
                     local matched_entry = nil;
                     for j = 0, 2303 do
-                        local ent = GetEntity(j);
+                        local ent = host.entity(j);
                         local key = jukebox.boss_key(ent);
                         if (key ~= nil) then
                             local entry = unique_nm_list[key];
@@ -2450,7 +2386,7 @@ local function get_desired_track()
 
                         -- Boss engaged?
                         for j = 0, 2303 do
-                            local ent = GetEntity(j);
+                            local ent = host.entity(j);
                             if (ent ~= nil and jukebox.boss_key(ent) == matched_boss_name
                                 and ent.Status == 1) then
                                 fight_is_live = true;
@@ -2459,7 +2395,7 @@ local function get_desired_track()
                         end
 
                         for j = 0, 2303 do
-                            local ent = GetEntity(j);
+                            local ent = host.entity(j);
                             if (ent ~= nil and ent.Name ~= nil) then
                                 -- substring match against each companion token
                                 local is_companion = false;
@@ -2531,7 +2467,7 @@ local function get_desired_track()
             if (now - nm_scan_timer >= nm_scan_interval) then
                 nm_scan_timer = now;
                 local success, scan_result = pcall(function()
-                    local player_ent = GetPlayerEntity();
+                    local player_ent = host.player();
                     if (player_ent == nil) then return nil; end
 
                     -- Player engagement gate is already enforced by the
@@ -2549,7 +2485,7 @@ local function get_desired_track()
                     -- is engaged in your zone while you're also engaged,
                     -- it's overwhelmingly likely you're the one fighting it.
                     for j = 0, 2303 do
-                        local ent = GetEntity(j);
+                        local ent = host.entity(j);
                         local key = jukebox.boss_key(ent);
                         if (key ~= nil and nm_list[key]) then
                             if (ent.Status == 1) then
@@ -2799,7 +2735,7 @@ local function set_volume(alias, vol)
     end
 
     local volume_cmd = string.format('setaudio %s volume to %d', alias, int_vol);
-    winmm.mciSendStringA(volume_cmd, nil, 0, nil);
+    winmm.send(volume_cmd, nil, 0, nil);
 end
 
 -- Apply final per-alias volume = base_volume * duck_multiplier.
@@ -2826,21 +2762,22 @@ local function clear_idle_replay()
 end
 
 local function get_mci_mode(alias)
-    local result_buffer = ffi.new('char[32]');
-    local result = winmm.mciSendStringA(
+    local result_buffer = platform.buffer();
+    local result = winmm.send(
         string.format('status %s mode', alias),
         result_buffer,
         32,
         nil);
     if (result ~= 0) then return nil; end
-    return string.lower(ffi.string(result_buffer));
+    return string.lower(platform.text(result_buffer));
 end
 
 -- Instant stop (no fade) - internal use
 local function stop_zone_music_instant()
+    jukebox.fade_pause_retry_at = nil;
     if (zone_is_playing or zone_is_paused or idle_replay.pending) then
-        winmm.mciSendStringA("stop " .. zone_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        winmm.send("stop " .. zone_alias, nil, 0, nil);
+        winmm.send("close " .. zone_alias, nil, 0, nil);
         clear_idle_replay();
         zone_is_playing = false;
         zone_is_paused = false;
@@ -2860,8 +2797,8 @@ end
 
 local function stop_battle_music_instant()
     if (battle_is_playing) then
-        winmm.mciSendStringA("stop " .. battle_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        winmm.send("stop " .. battle_alias, nil, 0, nil);
+        winmm.send("close " .. battle_alias, nil, 0, nil);
         battle_is_playing = false;
         battle_current_vol = 0;
         battle_target_vol = 0;
@@ -2941,7 +2878,7 @@ local function pause_zone_music()
             zone_fading = true;
             -- We'll pause when fade completes (handled in update_fades)
         else
-            winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+            winmm.send("pause " .. zone_alias, nil, 0, nil);
             zone_is_playing = false;
             zone_is_paused = true;
         end
@@ -2953,7 +2890,7 @@ end
 -- Resume still fades back in via resume_zone_music().
 local function pause_zone_music_fast()
     if (zone_is_playing) then
-        winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+        winmm.send("pause " .. zone_alias, nil, 0, nil);
         zone_is_playing = false;
         zone_is_paused = true;
         zone_fading = false;
@@ -2987,11 +2924,8 @@ end
 local ENGINE_SILENCE_ID = 0;
 
 local function inject_engine_music(slot, track)
-    local ok = pcall(function()
-        -- struct from common; build the 8-byte 0x05F payload as a byte table.
-        local pkt = struct.pack('bbbbHH', 0x5F, 0x01, 0x00, 0x00, slot, track):totable();
-        AshitaCore:GetPacketManager():AddIncomingPacket(0x5F, pkt);
-    end);
+    local ok, injected = pcall(host.inject_music, slot, track);
+    ok = ok and injected == true;
     if (DEBUG_CUTSCENE) then
         if (ok) then
             zm_debug(
@@ -3000,6 +2934,10 @@ local function inject_engine_music(slot, track)
             zm_debug(
                 'inject_engine_music failed (check Ashita v4 packet API)');
         end
+    end
+    if (ok and slot >= 0 and slot <= 4) then
+        jukebox.native_owned = jukebox.native_owned or {};
+        jukebox.native_owned[slot] = (track == ENGINE_SILENCE_ID) or nil;
     end
     return ok;
 end
@@ -3046,7 +2984,7 @@ end
 local function engine_restore()
     local covered = false;
     pcall(function()
-        local zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+        local zid = host.party:GetMemberZone(0);
         -- Require BOTH: expansion enabled (engine is ours to drive here) AND
         -- the zone actually had its slots suppressed at zone-in. In a new-world
         -- (uncovered-expansion) zone we never touched the engine, so don't start.
@@ -3071,7 +3009,7 @@ local function resume_zone_music()
         -- Don't resume if we're pending stop
         if (pending_zone_stop) then return; end
         
-        winmm.mciSendStringA("resume " .. zone_alias, nil, 0, nil);
+        winmm.send("resume " .. zone_alias, nil, 0, nil);
         zone_is_paused = false;
         zone_is_playing = true;
         
@@ -3092,7 +3030,7 @@ end
 local function resume_zone_music_fast()
     if (zone_is_paused) then
         if (pending_zone_stop) then return; end
-        winmm.mciSendStringA("resume " .. zone_alias, nil, 0, nil);
+        winmm.send("resume " .. zone_alias, nil, 0, nil);
         zone_is_paused = false;
         zone_is_playing = true;
         zone_current_vol = music_config.volume;
@@ -3119,7 +3057,7 @@ jukebox.shadow_intro = {};
 -- A reload inside the battlefield may precede any fresh zone packet.
 -- Recover missing fields only; fresh packet values always win.
 function jukebox.shadow_recover_bgm()
-    if (AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) ~= 165) then return; end
+    if (host.party:GetMemberZone(0) ~= 165) then return; end
     local saved = music_config.zone_bgm and music_config.zone_bgm['165'];
     if (saved == nil) then return; end
     for _, key in ipairs({'day', 'night', 'solo', 'party', 'mount'}) do
@@ -3134,10 +3072,10 @@ end
 -- Remember only the battlefield's own battle score heard inside an event.
 -- The lock applies outside event windows so later actual scenes retain music.
 function jukebox.shadow_note_intro(song)
-    local player = GetPlayerEntity();
+    local player = host.player();
     if (not music_config.enabled or not music_config.enable_battle or player == nil
         or (player.StatusServer or 0) ~= 4
-        or AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) ~= 165
+        or host.party:GetMemberZone(0) ~= 165
         or not zone_is_covered_expansion(165)) then return; end
     jukebox.shadow_recover_bgm();
     if (song ~= nil and song > 0 and not jukebox.shadow_intro.locked
@@ -3148,7 +3086,7 @@ function jukebox.shadow_note_intro(song)
 end
 
 function jukebox.shadow_lock_intro()
-    local player = GetPlayerEntity();
+    local player = host.player();
     if (player == nil or (player.StatusServer or 0) == 4) then return; end
     if (jukebox.shadow_intro.song ~= nil and not jukebox.shadow_intro.locked) then
         jukebox.shadow_intro.locked = true;
@@ -3170,11 +3108,11 @@ end
 -- The native battle stream can arrive before the boss becomes engaged.
 -- During that gap the installed room theme owns audio, not an event handoff.
 function jukebox.shadow_native_covers(song, slot)
-    local zone = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
-    local player = GetPlayerEntity();
+    local zone = host.party:GetMemberZone(0);
+    local player = host.player();
     if (zone ~= 165 or not music_config.enabled or is_zoning or player == nil
         or player.Status == 2 or (player.StatusServer or 0) == 4
-        or AshitaCore:GetMemoryManager():GetParty():GetMemberHPPercent(0) == 0
+        or host.party:GetMemberHPPercent(0) == 0
         or not zone_is_covered_expansion(zone)) then return false; end
     jukebox.shadow_recover_bgm();
     if (song == nil or song <= 0) then return false; end
@@ -3218,8 +3156,8 @@ end
 -- Active scored events retain their normal end grace; this handles the
 -- teleport/menu path which never opened a music handoff.
 function jukebox.shadow_event_exit()
-    local zone = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
-    local player = GetPlayerEntity();
+    local zone = host.party:GetMemberZone(0);
+    local player = host.player();
     if (zone ~= 165 or is_zoning or player == nil) then
         jukebox.shadow_was_event = false;
         return false;
@@ -3238,7 +3176,7 @@ function jukebox.is_covered_engine_track(song)
     local addon_owns_zone = false;
     pcall(function()
         addon_owns_zone = zone_is_covered_expansion(
-            AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0));
+            host.party:GetMemberZone(0));
     end);
     if (not addon_owns_zone) then return false; end
     if (jukebox.shadow_covers(song) or jukebox.shadow_native_covers(song)) then return true; end
@@ -3323,40 +3261,62 @@ end
 -- Poll the ZMHelper signal file. Called every frame from the d3d tick;
 -- rate-limited internally. Counter changes mean the engine started a
 -- track: if the WAV owns audio here, hand off instantly.
+function jukebox.process_identity()
+    if jukebox.identity then return jukebox.identity; end
+    local pid, high, low = platform.native.identity();
+    if pid then jukebox.identity = {pid, high, low}; end
+    return jukebox.identity;
+end
+
+function jukebox.helper_record(line, now)
+    local fields = {};
+    for token in tostring(line or ''):gmatch('%S+') do
+        if (not token:match('^%-?%d+$')) then engine_signal.present = false; return nil; end
+        fields[#fields + 1] = tonumber(token);
+    end
+    if (#fields ~= 3 and #fields ~= 7) then engine_signal.present = false; return nil; end
+    for _, value in ipairs(fields) do
+        if (value == nil or value ~= value or value == math.huge or value == -math.huge or value ~= math.floor(value)) then engine_signal.present = false; return nil; end
+    end
+    local counter, song = fields[1], fields[2];
+    -- Producer counter is LONG, song parser consumes at most six digits,
+    -- and GetTickCount/PID/FILETIME halves are exact DWORDs.
+    if (counter < -2147483648 or counter > 2147483647 or song < -2 or song > 999999
+        or fields[3] < 0 or fields[3] > 4294967295) then engine_signal.present = false; return nil; end
+    if (#fields == 7) then
+        for i = 4, 6 do
+            if (fields[i] < 0 or fields[i] > 4294967295) then engine_signal.present = false; return nil; end
+        end
+        if (fields[7] ~= 0 and fields[7] ~= 1) then engine_signal.present = false; return nil; end
+    end
+    if (#fields == 7) then
+        local id = jukebox.process_identity();
+        engine_signal.present = id ~= nil and fields[4] == id[1] and fields[5] == id[2]
+            and fields[6] == id[3] and fields[7] == 1;
+        if (not engine_signal.present) then engine_signal.last_counter = nil; return nil; end
+        engine_signal.legacy_until = nil;
+    else
+        if (engine_signal.last_counter ~= nil and counter ~= engine_signal.last_counter) then
+            engine_signal.legacy_until = now + 5;
+        end
+        engine_signal.present = engine_signal.legacy_until ~= nil and now < engine_signal.legacy_until;
+    end
+    return counter, song;
+end
+
 local function poll_engine_signal()
     local now = os.clock();
     if ((now - engine_signal.last_poll) < ENGINE_SIGNAL_POLL) then return; end
     engine_signal.last_poll = now;
 
-    if (engine_signal.path == nil) then
-        -- VanaCore keeps Ashita addons in addons\ashita\zonemusic\, not
-        -- addons\zonemusic\, so try the addon's own folder first, then the
-        -- standard Ashita location. Rescan every 2s until one exists.
-        if (now < engine_signal.next_scan) then return; end
-        engine_signal.next_scan = now + 2.0;
-        for _, p in ipairs(jukebox.signal_candidates()) do
-            local probe = io.open(p, 'r');
-            if (probe ~= nil) then
-                probe:close();
-                engine_signal.path = p;
-                break;
-            end
-        end
-        if (engine_signal.path == nil) then return; end
-    end
-
-    local f = io.open(engine_signal.path, 'r');
-    if (f == nil) then return; end
-    local line = f:read('*l');
-    f:close();
-    if (line == nil) then return; end
-
-    local counter, music_id = line:match('^(%d+)%s+(%-?%d+)');
+    -- The required Windower companion returns one synchronized process-local
+    -- snapshot. No file is opened from detours or polled by this edition.
+    local observation=host.observation;
+    if not observation or not observation.active then engine_signal.present=false;return;end
+    local line=string.format('%.0f %.0f %.0f %.0f %.0f %.0f 1',observation.counter,observation.music_id,
+        observation.tick_ms,observation.pid,observation.creation_high,observation.creation_low);
+    local counter,music_id=jukebox.helper_record(line,now);
     if (counter == nil) then return; end
-    counter = tonumber(counter);
-    music_id = tonumber(music_id) or -1;
-
-    engine_signal.present = true;
 
     -- ZMHelper 1.2 writes '<n> -1 <tick>' when it loads, before any music
     -- opens. It only proves the helper is running; never hand off for it.
@@ -3382,7 +3342,7 @@ local function poll_engine_signal()
         -- silent fight can be traced to the exact track the game started.
         if (DEBUG_CUTSCENE) then
             local zid = 0;
-            pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) or 0; end);
+            pcall(function() zid = host.party:GetMemberZone(0) or 0; end);
             zm_debug(string.format('Engine started music %d (zone %d)', music_id, zid));
         end
         jukebox.shadow_note_intro(music_id);
@@ -3402,9 +3362,9 @@ local function poll_engine_signal()
             if (jukebox.is_covered_engine_track(music_id)) then
                 local in_event = false;
                 pcall(function()
-                    local pe = GetPlayerEntity();
+                    local pe = host.player();
                     in_event = (pe ~= nil and (pe.StatusServer or 0) == 4)
-                        or is_cinematic_zone(AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0));
+                        or is_cinematic_zone(host.party:GetMemberZone(0));
                 end);
                 local mh_track = (music_id == 126)
                     or (moghouse_zone_flag == true and music_id == jukebox.mh_native_song);
@@ -3461,8 +3421,8 @@ local function play_zone_music(track)
     
     -- Close any existing zone music first
     if (zone_is_playing or zone_is_paused) then
-        winmm.mciSendStringA("stop " .. zone_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        winmm.send("stop " .. zone_alias, nil, 0, nil);
+        winmm.send("close " .. zone_alias, nil, 0, nil);
         zone_is_playing = false;
         zone_is_paused = false;
         zone_fading = false;
@@ -3484,7 +3444,7 @@ local function play_zone_music(track)
     local mci_type = get_mci_type(resolved_track);
     
     local open_cmd = string.format('open "%s" type %s alias %s', path, mci_type, zone_alias);
-    local result = winmm.mciSendStringA(open_cmd, nil, 0, nil);
+    local result = winmm.send(open_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Zone music could not open ' .. resolved_track .. ': ' .. jukebox.mci_error(result))));
@@ -3499,11 +3459,11 @@ local function play_zone_music(track)
     local play_cmd = string.format(
         (get_idle_replay_delay() > 0) and 'play %s' or 'play %s repeat',
         zone_alias);
-    result = winmm.mciSendStringA(play_cmd, nil, 0, nil);
+    result = winmm.send(play_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Zone music could not play ' .. resolved_track .. ': ' .. jukebox.mci_error(result))));
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        winmm.send("close " .. zone_alias, nil, 0, nil);
         return;
     end
     
@@ -3539,9 +3499,9 @@ end
 local function restart_idle_music()
     if (not idle_replay.pending) then return false; end
 
-    local result = winmm.mciSendStringA('seek ' .. zone_alias .. ' to start', nil, 0, nil);
+    local result = winmm.send('seek ' .. zone_alias .. ' to start', nil, 0, nil);
     if (result == 0) then
-        result = winmm.mciSendStringA('play ' .. zone_alias, nil, 0, nil);
+        result = winmm.send('play ' .. zone_alias, nil, 0, nil);
     end
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Idle replay failed! Error: ' .. result)));
@@ -3567,8 +3527,8 @@ local function play_battle_music(track)
     
     -- Close any existing battle music first
     if (battle_is_playing) then
-        winmm.mciSendStringA("stop " .. battle_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        winmm.send("stop " .. battle_alias, nil, 0, nil);
+        winmm.send("close " .. battle_alias, nil, 0, nil);
         battle_is_playing = false;
         battle_fading = false;
     end
@@ -3594,7 +3554,7 @@ local function play_battle_music(track)
     local mci_type = get_mci_type(resolved_track);
     
     local open_cmd = string.format('open "%s" type %s alias %s', path, mci_type, battle_alias);
-    local result = winmm.mciSendStringA(open_cmd, nil, 0, nil);
+    local result = winmm.send(open_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Battle music open failed! Error: ' .. result)));
@@ -3607,11 +3567,11 @@ local function play_battle_music(track)
     battle_current_vol = start_vol;
     
     local play_cmd = string.format('play %s repeat', battle_alias);
-    result = winmm.mciSendStringA(play_cmd, nil, 0, nil);
+    result = winmm.send(play_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Battle music play failed! Error: ' .. result)));
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        winmm.send("close " .. battle_alias, nil, 0, nil);
         return;
     end
     
@@ -3680,26 +3640,6 @@ end
 -- Signal file format: "timestamp" or "timestamp,duration"
 local current_duck_duration = 2.5;  -- Dynamic duration from voice addons
 
-local function check_duck_signal()
-    local f = io.open(duck_signal_file, 'r');
-    if f == nil then return 0, nil; end
-    local content = f:read('*a');
-    f:close();
-    
-    -- Parse format: "timestamp" or "timestamp,duration"
-    local timestamp, duration;
-    local comma_pos = string.find(content, ',');
-    if comma_pos then
-        timestamp = tonumber(string.sub(content, 1, comma_pos - 1)) or 0;
-        duration = tonumber(string.sub(content, comma_pos + 1)) or nil;
-    else
-        timestamp = tonumber(content) or 0;
-        duration = nil;
-    end
-    
-    return timestamp, duration;
-end
-
 -- Update ducking state
 local function update_ducking()
     if not music_config.enable_duck then 
@@ -3718,21 +3658,12 @@ local function update_ducking()
     last_duck_check = clock_now;
     last_duck_update = clock_now;
     
-    -- Use os.time() for cross-addon timestamp comparison (wall clock, consistent across Lua states)
-    local voice_time, voice_duration = check_duck_signal();
-    if voice_time > last_voice_time then
-        last_voice_time = voice_time;
-        if voice_duration and voice_duration > 0 then
-            current_duck_duration = voice_duration;
-        else
-            current_duck_duration = music_config.duck_hold_time or 2.5;
-        end
-    end
-    
-    -- Determine if we should be ducked (os.time() on both sides now)
-    local time_since_voice = os.time() - last_voice_time;
-    local should_duck = (last_voice_time > 0) and (time_since_voice < current_duck_duration);
-    
+    local remaining = voice_duck.remaining(music_config.duck_hold_time or 2.5);
+    local should_duck = remaining > 0;
+    -- Keep existing diagnostic fields meaningful without using them as event IDs.
+    current_duck_duration = remaining;
+    if should_duck then last_voice_time = os.clock(); end
+
     -- Set target
     if should_duck then
         duck_target_vol = (music_config.duck_percent or 35) / 100;
@@ -3757,8 +3688,50 @@ local function update_ducking()
     -- the same frame with different values.
 end
 
+function jukebox.set_fade_enabled(on)
+    music_config.enable_fade = (on == true);
+    gui_state.use_fade[1] = music_config.enable_fade;
+    last_fade_time = 0;
+    if (on or pending_zone_stop or not zone_fading or zone_target_vol ~= 0 or not zone_is_playing) then
+        jukebox.fade_pause_retry_at = nil;
+    end
+    if (on) then return; end
+    local pause_pending = false;
+    if (pending_zone_stop) then
+        stop_zone_music_instant();
+    elseif (zone_fading) then
+        if (zone_target_vol == 0 and zone_is_playing) then
+            local now = os.clock();
+            pause_pending = true;
+            if (jukebox.fade_pause_retry_at == nil or now >= jukebox.fade_pause_retry_at) then
+                if (winmm.send('pause ' .. zone_alias, nil, 0, nil) == 0) then
+                    zone_current_vol = zone_target_vol;
+                    zone_is_playing = false;
+                    zone_is_paused = true;
+                    jukebox.fade_pause_retry_at = nil;
+                    pause_pending = false;
+                else
+                    -- Retain the actual playback state and fade intent. Retry
+                    -- only after a short interval, rather than every frame.
+                    jukebox.fade_pause_retry_at = now + 0.25;
+                end
+            end
+        else
+            zone_current_vol = zone_target_vol;
+        end
+    end
+    if (pending_battle_stop) then stop_battle_music_instant();
+    elseif (battle_fading) then battle_current_vol = battle_target_vol; end
+    zone_fading = pause_pending;
+    battle_fading = false;
+    battle_fade_override = 0;
+end
+
 local function update_fades()
-    if (not music_config.enable_fade) then return; end
+    if (not music_config.enable_fade) then
+        jukebox.set_fade_enabled(false);
+        return;
+    end
     
     local now = os.clock();
     
@@ -3804,7 +3777,7 @@ local function update_fades()
                     stop_zone_music_instant();
                 elseif (zone_target_vol == 0 and zone_is_playing) then
                     -- Pause after fade out
-                    winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+                    winmm.send("pause " .. zone_alias, nil, 0, nil);
                     zone_is_playing = false;
                     zone_is_paused = true;
                 end
@@ -3957,7 +3930,7 @@ local function update_music()
         return;
     end
 
-    local party = AshitaCore:GetMemoryManager():GetParty();
+    local party = host.party;
     local current_zone_id = party:GetMemberZone(0);
     
     -- === EVENT / ENGINE-HANDOFF HANDLING (event-music rebuild) ===
@@ -3969,7 +3942,7 @@ local function update_music()
     -- handled the instant it arrives, inside packet_in (see the 0x05F
     -- handler). This block only tracks the SS=4 window to know when an
     -- active handoff should END, and keeps the debug status line.
-    local player_ent = GetPlayerEntity();
+    local player_ent = host.player();
     if (player_ent ~= nil) then
         local status = player_ent.Status or 0;
         local status_server = player_ent.StatusServer or 0;
@@ -4052,7 +4025,7 @@ local function update_music()
 
     -- Stamp the last time we saw a real player entity. Used by the debounce
     -- below to distinguish transient zoning gaps from a real logout.
-    local player_ent_check = GetPlayerEntity();
+    local player_ent_check = host.player();
     if (player_ent_check ~= nil) then
         last_seen_logged_in = os.clock();
     end
@@ -4071,7 +4044,7 @@ local function update_music()
     do
         local login_status = nil;
         pcall(function()
-            login_status = AshitaCore:GetMemoryManager():GetPlayer():GetLoginStatus();
+            login_status = host.logged_in();
         end);
         if (login_status ~= nil and login_status == 0) then
             if (zone_is_playing or zone_is_paused or battle_is_playing) then
@@ -4121,7 +4094,7 @@ local function update_music()
             --    on is_zoning timing at all.
             local hold_for_city = false;
             pcall(function()
-                local dest = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+                local dest = host.party:GetMemberZone(0);
                 local dg = get_city_group(dest);
                 local pg = get_city_group(previous_zone_id);
                 if (dg ~= nil and pg ~= nil and dg == pg) then
@@ -4360,7 +4333,26 @@ function jukebox.release_engine(zid)
     local slots = { 'day', 'night', 'solo', 'party', 'mount' };
     for slot = 0, 4 do
         local id = saved_bgm_ids[slots[slot + 1]];
-        if (id ~= nil) then pcall(inject_engine_music, slot, id); end
+        if (id ~= nil and inject_engine_music(slot, id) and jukebox.native_owned ~= nil) then
+            jukebox.native_owned[slot] = nil;
+        end
+    end
+    return true;
+end
+
+-- Unload releases only slots we still suppressed in this zone. Event music
+-- already owns the engine during a handoff; replacing it would cut its score.
+function jukebox.release_owned_engine()
+    if (handoff.active or not music_config.enabled or is_zoning) then return false; end
+    local zid = nil;
+    pcall(function() zid = host.party:GetMemberZone(0); end);
+    if (zid == nil or zid <= 0 or not zone_is_covered_expansion(zid)) then return false; end
+    local names = { 'day', 'night', 'solo', 'party', 'mount' };
+    for slot = 0, 4 do
+        local id = saved_bgm_ids[names[slot + 1]];
+        if (jukebox.native_owned and jukebox.native_owned[slot] and id ~= nil) then
+            if (inject_engine_music(slot, id)) then jukebox.native_owned[slot] = nil; end
+        end
     end
     return true;
 end
@@ -4388,28 +4380,35 @@ jukebox.mh_slot_silenced = false;
 -- Cover can own the Mog House in zone `zid`: feature on, asset present,
 -- addon active in the parent city.
 function jukebox.mh_cover_ready(zid)
-    return (music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")
+    return zid ~= nil and zid > 0 and music_config.enabled and (music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")
         and zone_is_covered_expansion(zid);
 end
 
 function jukebox.mh_silence_slot()
-    pcall(inject_engine_music, jukebox.MH_SLOT, ENGINE_SILENCE_ID);
-    jukebox.mh_slot_silenced = true;
+    if (inject_engine_music(jukebox.MH_SLOT, ENGINE_SILENCE_ID)) then
+        jukebox.mh_slot_silenced = true;
+    end
 end
 
 function jukebox.mh_release()
     if (not jukebox.mh_slot_silenced) then return; end
-    pcall(inject_engine_music, jukebox.MH_SLOT, jukebox.mh_native_song or 126);
-    jukebox.mh_slot_silenced = false;
+    if (inject_engine_music(jukebox.MH_SLOT, jukebox.mh_native_song or 126)) then
+        jukebox.mh_slot_silenced = false;
+    end
 end
 
 -- Keep block 6 silent ahead of time. Silencing only on entry lets the client
 -- start music126 first (two notes audible before the injected 0x05F lands),
 -- so whenever the cover is usable the slot stays silenced: at load, on every
 -- zone-in, and on exit. Block 6 is only heard inside a Mog House.
-function jukebox.mh_prime()
-    if ((music_config.enable_moghouse ~= false) and file_exists("moghouse.wav")) then
+function jukebox.mh_prime(zid)
+    if (zid == nil) then
+        pcall(function() zid = host.party:GetMemberZone(0); end);
+    end
+    if (zid ~= nil and zid > 0 and jukebox.mh_cover_ready(zid)) then
         jukebox.mh_silence_slot();
+    else
+        jukebox.mh_release();
     end
 end
 
@@ -4425,7 +4424,7 @@ jukebox.MOUNT_SLOT = 4;
 
 function jukebox.mount_slot_owned()
     local zid = 0;
-    pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    pcall(function() zid = host.party:GetMemberZone(0); end);
     return music_config.enabled and zone_is_covered_expansion(zid)
         and has_zonemusic_assets(zid);
 end
@@ -4458,7 +4457,7 @@ function jukebox.mh_sync()
         return;
     end
     local zid = 0;
-    pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+    pcall(function() zid = host.party:GetMemberZone(0); end);
     if (jukebox.mh_cover_ready(zid)) then
         jukebox.mh_enter(zid);
     else
@@ -4483,7 +4482,7 @@ function jukebox.battle_watchdog()
     if ((now - (jukebox.bw_poll or 0)) < 0.25) then return; end
     jukebox.bw_poll = now;
 
-    local player = GetPlayerEntity();
+    local player = host.player();
     local engaged = (player ~= nil and player.Status == 1);
     if (not engaged) then
         jukebox.bw_engaged_at = nil;
@@ -4492,7 +4491,7 @@ function jukebox.battle_watchdog()
     end
     if (not music_config.enabled or not engine_signal.present or jukebox.active) then return; end
 
-    local zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) or 0;
+    local zid = host.party:GetMemberZone(0) or 0;
     if (jukebox.ui ~= nil and jukebox.ui.owns_zone(zid)) then return; end  -- the addon plays here
 
     if (jukebox.bw_engaged_at == nil) then
@@ -4527,7 +4526,7 @@ local function set_zone_disabled(zone_id, disabled)
     music_config.disabled_zones[key] = disabled and true or nil;
     pcall(settings.save);
 
-    local here = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+    local here = host.party:GetMemberZone(0);
     local affects_here = (here ~= nil and here ~= 0
         and get_canonical_zone(here) == get_canonical_zone(zone_id));
 
@@ -4543,7 +4542,7 @@ local function set_zone_disabled(zone_id, disabled)
         end
     end
 
-    local name = AshitaCore:GetResourceManager():GetString('zones.names', zone_id) or ('Zone ' .. zone_id);
+    local name = host.zone_name( zone_id) or ('Zone ' .. zone_id);
     local msg = disabled
         and string.format('Addon music OFF in %s. Game music plays there.', name)
         or  string.format('Addon music ON in %s.', name);
@@ -4556,7 +4555,7 @@ end
 -- /zm zone [on|off|toggle|list]. Kept out of the command handler so that
 -- closure stays clear of the upvalue limit.
 local function handle_zone_command(args)
-    local here = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+    local here = host.party:GetMemberZone(0);
     local sub = args[3] or 'toggle';
     if (sub == 'list') then
         local count = 0;
@@ -4564,7 +4563,7 @@ local function handle_zone_command(args)
             if (flag == true) then
                 local zid = tonumber(key) or 0;
                 print(chat.header('ZoneMusic'):append(chat.message(string.format('  %d  %s', zid,
-                    AshitaCore:GetResourceManager():GetString('zones.names', zid) or '?'))));
+                    host.zone_name( zid) or '?'))));
                 count = count + 1;
             end
         end
@@ -4614,7 +4613,7 @@ local function render_settings_page(page, CONTENT_W)
         zm_section('Current State');
         imgui.TextColored({0.7,0.7,0.7,1.0}, current_state);
 
-        local party = AshitaCore:GetMemoryManager():GetParty();
+        local party = host.party;
         local zone_id = party:GetMemberZone(0);
         local hp_per = party:GetMemberHPPercent(0);
         local vana_hour = get_vana_hour();
@@ -4784,7 +4783,7 @@ local function render_settings_page(page, CONTENT_W)
     elseif zm_page[1] == 3 then
         zm_section('Fade');
         if imgui.Checkbox('Enable Fade In/Out', gui_state.use_fade) then
-            music_config.enable_fade = gui_state.use_fade[1];
+            jukebox.set_fade_enabled(gui_state.use_fade[1]);
         end
         if gui_state.use_fade[1] then
             imgui.Text('Fade Duration');
@@ -4883,7 +4882,6 @@ local function render_settings_page(page, CONTENT_W)
     imgui.PopItemWidth();
 end
 
-------------------------------------------------------------
 -- 6.5 JUKEBOX
 -- Browse every track in the sounds folder and preview it on demand. The
 -- preview runs on its own MCI alias; live music is held (zone paused,
@@ -4984,24 +4982,13 @@ jukebox.japanese_names = false;
 
 -- Shift-JIS (code page 932) to UTF-8, through Windows. nil if it fails.
 function jukebox.sjis_to_utf8(s)
-    if (type(s) ~= 'string' or s == '') then return nil; end
-    local ok, out = pcall(function()
-        local n = ffi.C.MultiByteToWideChar(932, 0, s, #s, nil, 0);
-        if (n <= 0) then return nil; end
-        local wide = ffi.new('wchar_t[?]', n);
-        ffi.C.MultiByteToWideChar(932, 0, s, #s, wide, n);
-        local m = ffi.C.WideCharToMultiByte(65001, 0, wide, n, nil, 0, nil, nil);
-        if (m <= 0) then return nil; end
-        local utf8 = ffi.new('char[?]', m);
-        ffi.C.WideCharToMultiByte(65001, 0, wide, n, utf8, m, nil, nil);
-        return ffi.string(utf8, m);
-    end);
-    return ok and out or nil;
+    if type(s) ~= 'string' or s == '' then return nil; end
+    return platform.native.decode_sjis(s);
 end
 
 function jukebox.resource_name(zid, lang)
     local ok, name = pcall(function()
-        return AshitaCore:GetResourceManager():GetString('zones.names', zid, lang);
+        return host.zone_name( zid, lang);
     end);
     if (ok and type(name) == 'string' and name ~= '') then return name; end
     return nil;
@@ -5011,7 +4998,7 @@ end
 function jukebox.client_is_japanese()
     if (jukebox.client_japanese == nil) then
         local ok, name = pcall(function()
-            return AshitaCore:GetResourceManager():GetString('zones.names', 230);
+            return host.zone_name( 230);
         end);
         if (ok and type(name) == 'string' and name ~= '') then
             jukebox.client_japanese = (name:find('[\128-\255]') ~= nil);
@@ -5041,7 +5028,7 @@ end
 
 function jukebox.zone_name(zid)
     if (jukebox.japanese_names) then
-        local jp = jukebox.sjis_to_utf8(jukebox.resource_name(zid, 1));
+        local jp = jukebox.resource_name(zid, 1);
         if (jp ~= nil and jp ~= '') then return jp; end
     end
     local en = jukebox.resource_name(zid, 2);
@@ -5406,11 +5393,11 @@ end
 
 function jukebox.mci(cmd, want_reply)
     if (not want_reply) then
-        return winmm.mciSendStringA(cmd, nil, 0, nil);
+        return winmm.send(cmd, nil, 0, nil);
     end
-    local buf = ffi.new('char[64]');
-    if (winmm.mciSendStringA(cmd, buf, 64, nil) ~= 0) then return nil; end
-    return ffi.string(buf);
+    local buf = platform.buffer();
+    if (winmm.send(cmd, buf, 64, nil) ~= 0) then return nil; end
+    return platform.text(buf);
 end
 
 -- What happens when a preview reaches its end: stop and go back to live
@@ -5445,6 +5432,7 @@ end
 -- Open and start one queue entry. Live music is held the first time a
 -- preview starts; switching between previews leaves it held.
 function jukebox.open_track(item)
+    if not host.helper_ready or not host.resident_ready(host.party:GetMemberZone(0)) then return false; end
     local file = item.file;
     local resolved = resolve_audio_filename(file);
     if (resolved == nil) then
@@ -5581,7 +5569,7 @@ end
 -- the zone's track. The per-zone switch still applies on top of this.
 function jukebox.set_addon_enabled(on)
     local here = 0;
-    pcall(function() here = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) or 0; end);
+    pcall(function() here = host.party:GetMemberZone(0) or 0; end);
     if (jukebox.active) then jukebox.stop(false); end
 
     local msg;
@@ -5600,6 +5588,7 @@ function jukebox.set_addon_enabled(on)
         local owned = zone_is_covered_expansion(here) and has_zonemusic_assets(here);
         music_config.enabled = false;
         gui_state.enabled[1] = false;
+        jukebox.mh_release();
         stop_all_music();
         msg = 'ZoneMusic OFF. Game music plays everywhere.';
         if (owned and not jukebox.release_engine(here)) then
@@ -5616,29 +5605,8 @@ end
 -- True when XIPivot's overlay list includes the ZoneMusic cover DATs. Those
 -- covers replace the game's own music files, so they keep playing even with
 -- the addon off; the window warns about it. Read once, then cached.
-function jukebox.detect_dat_overlay()
-    if (jukebox.dat_overlay ~= nil) then return jukebox.dat_overlay; end
-    jukebox.dat_overlay = false;
-    local f = io.open(AshitaCore:GetInstallPath() .. 'config\\pivot\\pivot.ini', 'r');
-    if (f == nil) then return false; end
-    local in_overlays = false;
-    for line in f:lines() do
-        local section = line:match('^%s*%[([^%]]+)%]');
-        if (section ~= nil) then
-            in_overlays = (string.lower(section) == 'overlays');
-        elseif (in_overlays and not line:match('^%s*;')) then
-            local value = line:match('=%s*(.-)%s*$');
-            if (value ~= nil and string.lower(value):find('zonemusic', 1, true)) then
-                jukebox.dat_overlay = true;
-            end
-        end
-    end
-    f:close();
-    return jukebox.dat_overlay;
-end
+function jukebox.detect_dat_overlay() return nil; end -- An overlay cannot be certified from the music API.
 
--- The health check lives in zm_doctor.lua, loaded on demand and protected
--- like the window, so a missing copy only disables /zm doctor.
 function jukebox.run_doctor()
     if (jukebox.doctor == nil) then
         local ok, mod = pcall(require, 'zm_doctor');
@@ -5648,24 +5616,20 @@ function jukebox.run_doctor()
     if (jukebox.doctor == false) then return nil; end
 
     local helper, pivot = nil, nil;
-    pcall(function() helper = AshitaCore:GetPluginManager():IsLoaded('ZMHelper'); end);
-    -- VanaCore's Ashita layer answers IsLoaded() false for real plugins.
-    -- A signal file that ZMHelper has written proves it is running.
+    pcall(function() helper = host.check_helper(); end);
+    -- Only the native module's current status establishes readiness.
     local helper_via_signal = false;
-    if (helper ~= true and engine_signal.present) then
-        helper = true;
-        helper_via_signal = true;
-    end
-    pcall(function() pivot = AshitaCore:GetPolPluginManager():IsLoaded('pivot'); end);
+    pcall(function() pivot = nil; end);
     local env = {
         version = addon.version,
-        install_path = AshitaCore:GetInstallPath(),
+        install_path = host.root,
         sounds_path = jukebox.sounds_dir(),
         list_dir = jukebox.list_dir,
         mci = jukebox.mci,
         mci_error = jukebox.mci_error,
         ui_error = zm_ui.load_error,
         helper_loaded = helper,
+        helper_error = host.helper_error,
         helper_via_signal = helper_via_signal,
         pivot_loaded = pivot,
         settings_repairs = jukebox.settings_repairs,
@@ -5676,13 +5640,7 @@ function jukebox.run_doctor()
     };
     local report = jukebox.doctor.run(env);
     jukebox.last_report = report;
-    pcall(function()
-        local f = io.open(env.install_path .. 'logs\\zonemusic_report.txt', 'w');
-        if (f ~= nil) then
-            f:write(jukebox.doctor.format(report, env));
-            f:close();
-        end
-    end);
+    host.write_diagnostic('zonemusic_report.txt', jukebox.doctor.format(report, env), 'w');
     return report;
 end
 
@@ -5691,18 +5649,18 @@ function jukebox.print_doctor()
     local report = jukebox.run_doctor();
     local header = chat.header('ZoneMusic');
     if (report == nil) then
-        print(header:append(chat.error('The health check file (zm_doctor.lua) is missing: ' .. tostring(jukebox.doctor_error))));
+        print(chat.header('ZoneMusic'):append(chat.error('The health check file (zm_doctor.lua) is missing: ' .. tostring(jukebox.doctor_error))));
         return;
     end
     if (report.failures + report.warnings == 0) then
-        print(header:append(chat.success('Health check: everything looks good.')));
+        print(chat.header('ZoneMusic'):append(chat.success('Health check: everything looks good.')));
     else
-        print(header:append(chat.message(string.format('Health check: %d problem(s), %d warning(s).',
+        print(chat.header('ZoneMusic'):append(chat.message(string.format('Health check: %d problem(s), %d warning(s).',
             report.failures, report.warnings))));
         for _, item in ipairs(report.items) do
             if (item.level == 'fail' or item.level == 'warn') then
                 local line = (item.level == 'fail' and 'PROBLEM: ' or 'Warning: ') .. item.title;
-                print(header:append(item.level == 'fail' and chat.error(line) or chat.warning(line)));
+                print(chat.header('ZoneMusic'):append(item.level == 'fail' and chat.error(line) or chat.warning(line)));
                 if (item.fix ~= nil) then print(chat.message('   Fix: ' .. item.fix)); end
             end
         end
@@ -5763,14 +5721,14 @@ function jukebox.tick()
 
     local login_status = nil;
     pcall(function()
-        login_status = AshitaCore:GetMemoryManager():GetPlayer():GetLoginStatus();
+        login_status = host.logged_in();
     end);
     if (login_status == 0) then
         jukebox.stop(false);
         return;
     end
 
-    local player = GetPlayerEntity();
+    local player = host.player();
     local status = (player ~= nil) and (player.Status or 0) or 0;
     if (status == 1 or status == 2 or status == 3) then
         jukebox.return_live();
@@ -5788,9 +5746,31 @@ function jukebox.tick()
     end
 end
 
+
 -- Everything the Crystal window needs, in one place. zm_ui.lua never
 -- touches addon locals directly; it reads this table.
 jukebox.ui = {
+    ordinary_settings = function()
+        local zid = nil;
+        pcall(function() zid = host.party:GetMemberZone(0); end);
+        return music_config.zone_names, music_config.pause_on_event, zid,
+            zid ~= nil and cinematic_zone_seed[zid] == true,
+            zid ~= nil and music_config.cinematic_zones[tostring(zid)] == true;
+    end,
+    set_names = function(value)
+        if (value ~= 'auto' and value ~= 'english' and value ~= 'japanese') then return; end
+        music_config.zone_names = value;
+        jukebox.catalog = nil;
+        settings.save();
+    end,
+    set_event_pause = function(on) music_config.pause_on_event = on == true; settings.save(); end,
+    set_cinematic = function(on)
+        local zid = nil;
+        pcall(function() zid = host.party:GetMemberZone(0); end);
+        if (zid == nil or zid <= 0 or cinematic_zone_seed[zid]) then return; end
+        music_config.cinematic_zones[tostring(zid)] = on and true or nil;
+        settings.save();
+    end,
     gui_state = gui_state,
     jukebox = jukebox,
     is_zone_disabled = is_zone_disabled,
@@ -5814,7 +5794,7 @@ jukebox.ui = {
     end,
     current_zone = function()
         local zid = 0;
-        pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) or 0; end);
+        pcall(function() zid = host.party:GetMemberZone(0) or 0; end);
         return zid;
     end,
     canonical_zone = get_canonical_zone,
@@ -5859,10 +5839,20 @@ jukebox.ui = {
         end
     end,
 };
+zm_window.start({ path = host.addon_path, config = function() return music_config; end, save = settings.save });
+host.window = zm_window;
 
 -- 7. Loops
 local timer = 0;
-ashita.events.register('d3d_present', 'bard_music_tick', function ()
+host.register('prerender', 'bard_music_tick', function ()
+    local was_ready=host.helper_ready;
+    host.check_helper();
+    if was_ready and not host.helper_ready then
+        host.restoring=true;pcall(jukebox.mh_release);pcall(jukebox.release_owned_engine);host.restoring=false;
+        pcall(jukebox.stop,false);pcall(stop_all_music_instant);
+    end
+    jukebox.guard('window', zm_window.frame, gui_state.is_open[1], zm_ui.render, jukebox.ui);
+    if not host.helper_ready then return;end
     local ok, leaving_event = pcall(jukebox.shadow_event_exit);
     if (not ok) then
         jukebox.report_error('event exit', leaving_event);
@@ -5896,7 +5886,7 @@ ashita.events.register('d3d_present', 'bard_music_tick', function ()
                 -- intercepted (addon wasn't loaded yet). Silence all five
                 -- engine slots now so MCI owns audio cleanly, same as if a
                 -- zone-in had just occurred.
-                local party = AshitaCore:GetMemoryManager():GetParty();
+                local party = host.party;
                 local current_zone_id = party:GetMemberZone(0);
                 if (zone_is_covered_expansion(current_zone_id) and
                     has_zonemusic_assets(current_zone_id)) then
@@ -5921,7 +5911,7 @@ ashita.events.register('d3d_present', 'bard_music_tick', function ()
     -- The latch is consumed/reset inside update_music's StatusServer=4 window
     -- handling. NPC dialogue never sets Status==4, so it never latches.
     pcall(function()
-        local pe = GetPlayerEntity();
+        local pe = host.player();
         if (pe ~= nil) then
             local ss = pe.StatusServer or 0;
             local st = pe.Status or 0;
@@ -5949,7 +5939,7 @@ ashita.events.register('d3d_present', 'bard_music_tick', function ()
         -- The 60-second timeout below is a safety net only — should never
         -- normally fire if status detection is working.
         if (fishing_active) then
-            local pe = GetPlayerEntity();
+            local pe = host.player();
             if (pe ~= nil) then
                 local s = pe.Status or 0;
                 local in_fishing_range = (s >= 56 and s <= 62);
@@ -5990,7 +5980,7 @@ ashita.events.register('d3d_present', 'bard_music_tick', function ()
     jukebox.guard('battle watchdog', jukebox.battle_watchdog);
     jukebox.guard('health check', jukebox.startup_check);
     if (not gui_state.is_open[1]) then return; end
-    jukebox.guard('window', zm_ui.render, jukebox.ui);
+
 end);
 
 -- === CHAT-BASED FISHING DETECTION ===
@@ -6027,17 +6017,17 @@ end);
 --   "You have a good/bad/terrible feeling about this one"
 --   "You're fairly sure you don't have enough skill"
 
-ashita.events.register('text_in', 'zonemusic_shadow_text', function(e)
+host.register('text', 'zonemusic_shadow_text', function(e)
     if (e == nil or type(e.message) ~= 'string') then return; end
-    if (AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) ~= 165) then return; end
+    if (host.party:GetMemberZone(0) ~= 165) then return; end
     local msg = e.message;
-    if (msg.strip_colors) then msg = msg:strip_colors(); end
-    if (msg.strip_translate) then msg = msg:strip_translate(true); end
+    if type(string.strip_colors) == 'function' then msg = string.strip_colors(msg); end
+    if type(string.strip_translate) == 'function' then msg = string.strip_translate(msg, true); end
     jukebox.shadow:message(msg, os.clock());
     jukebox.shadow_poll = nil;
 end);
 
-ashita.events.register('text_in', 'zonemusic_fishing_text', function(e)
+host.register('text', 'zonemusic_fishing_text', function(e)
     if (not music_config.enable_fishing) then return; end
     if (e == nil or e.message == nil) then return; end
 
@@ -6047,8 +6037,8 @@ ashita.events.register('text_in', 'zonemusic_fishing_text', function(e)
     -- Strip color/translate codes if helpers are available. The fishing
     -- strings don't typically contain embedded codes mid-phrase, so raw
     -- match works in practice if helpers are absent.
-    if (msg.strip_colors) then msg = msg:strip_colors(); end
-    if (msg.strip_translate) then msg = msg:strip_translate(true); end
+    if type(string.strip_colors) == 'function' then msg = string.strip_colors(msg); end
+    if type(string.strip_translate) == 'function' then msg = string.strip_translate(msg, true); end
 
     -- ============================================================
     -- BITE DETECTION (large checked first — "!!!" substring would
@@ -6149,7 +6139,7 @@ end);
 -- Packet 0x052 = Event End / Menu Release (type > 0 = release)
 -- StatusServer == 4 is the primary detection, packets are backup
 
-ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
+host.register('packet', 'zonemusic_packet_in', function(e)
     -- === DIAGNOSTIC opcode tracer (temporary) ===
     if (DEBUG_CUTSCENE and DEBUG_TRACER) then
         local now = os.clock();
@@ -6219,7 +6209,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
             -- before the scene's first frame.
             local zid = nil;
             pcall(function()
-                zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+                zid = host.party:GetMemberZone(0);
             end);
             if (is_cinematic_zone(zid)) then
                 begin_handoff(string.format('event start (0x034) in cinematic zone %s', tostring(zid)));
@@ -6249,8 +6239,8 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
     if (e.id == 0x05F) then
         local mtype, song = -1, -1;
         pcall(function()
-            mtype = struct.unpack('H', e.data, 0x04 + 1);
-            song  = struct.unpack('H', e.data, 0x06 + 1);
+            mtype = host.read_uint('H', e.data, 0x04 + 1);
+            song  = host.read_uint('H', e.data, 0x06 + 1);
         end);
 
         if (not e.injected) then
@@ -6263,7 +6253,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
             if (mtype == jukebox.MH_SLOT) then
                 if (song > 0) then jukebox.mh_native_song = song; end
                 local zid = 0;
-                pcall(function() zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0); end);
+                pcall(function() zid = host.party:GetMemberZone(0); end);
                 if (jukebox.mh_cover_ready(zid)) then
                     e.blocked = true;
                     jukebox.mh_slot_silenced = true;
@@ -6302,7 +6292,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
             local addon_owns_zone = false;
             pcall(function()
                 addon_owns_zone = zone_is_covered_expansion(
-                    AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0));
+                    host.party:GetMemberZone(0));
             end);
             local rd, rn = saved_bgm_ids.day, saved_bgm_ids.night;
             local is_resident_resend =
@@ -6372,7 +6362,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         -- for the incoming zone (reload-survival fallback). The fresh packet
         -- capture in suppress_engine_bgm_in_zone_packet overwrites both.
         pcall(function()
-            local zid = struct.unpack('H', e.data, 0x30 + 1);
+            local zid = host.read_uint('H', e.data, 0x30 + 1);
             saved_bgm_ids.day, saved_bgm_ids.night = nil, nil;
             saved_bgm_ids.solo, saved_bgm_ids.party, saved_bgm_ids.mount = nil, nil, nil;
             load_zone_bgm(zid);
@@ -6385,10 +6375,10 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
 
         -- Mog House flag + same-city transit bookkeeping for the arrival.
         pcall(function()
-            local zid = struct.unpack('H', e.data, 0x30 + 1);
+            local zid = host.read_uint('H', e.data, 0x30 + 1);
             -- 1 = inside a Mog House. LSB writes 2 on every ordinary zone-in,
             -- so "nonzero" is not "inside" (zone_in.cpp, CZoneInPacket).
-            moghouse_zone_flag = (struct.unpack('b', e.data, 0x80 + 1) == 1);
+            moghouse_zone_flag = (host.read_uint('b', e.data, 0x80 + 1) == 1);
             if (moghouse_zone_flag) then
                 -- Inside: the cover owns the room from the first frame and
                 -- the client's native Mog House slot is silenced.
@@ -6398,7 +6388,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
                 -- and keep the native slot silenced so the NEXT entry starts
                 -- clean (silencing on entry lets music126 sound briefly).
                 moghouse_active = false;
-                jukebox.mh_prime();
+                jukebox.mh_prime(zid);
             end
             if (DEBUG_CITY or DEBUG_CUTSCENE) then
                 zm_debug(string.format('ZONE IN %d moghouse_flag=%s transit=%s',
@@ -6428,6 +6418,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         return;
     end
     if (e.id == 0x00B) then
+        jukebox.native_owned = {};
         -- Mounted when leaving (seen in the last 15s): hold the chocobo
         -- track through the zone-in gap (see the chocobo block).
         jukebox.zoned_mounted = (jukebox.mount_seen ~= nil
@@ -6448,7 +6439,7 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
         -- standing in (party data is still valid at zone-out; previous_zone_id
         -- only advances when a track starts).
         pcall(function()
-            local here = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+            local here = host.party:GetMemberZone(0);
             local g = get_city_group(here) or zoning_from_city;
             city_transit.group = g;
             city_transit.dest = nil;
@@ -6462,8 +6453,8 @@ ashita.events.register('packet_in', 'zonemusic_packet_in', function(e)
     end
 end);
 
-ashita.events.register('command', 'bard_cmd', function (e)
-    local args = e.command:args();
+host.register('command', 'bard_cmd', function (e)
+    local args = e.args;
     if (#args > 0 and (args[1] == '/zonemusic' or args[1] == '/zm')) then
         if (#args > 1 and args[2] == 'zone') then
             handle_zone_command(args);
@@ -6583,7 +6574,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
         if (#args > 1 and args[2] == 'cinema') then
             local zid = nil;
             pcall(function()
-                zid = AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0);
+                zid = host.party:GetMemberZone(0);
             end);
             if (zid == nil) then
                 print(chat.header('ZoneMusic'):append(chat.error('Could not read current zone.')));
@@ -6711,7 +6702,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
         end
         if (#args > 1 and args[2] == 'debug') then
             local vana_hour = get_vana_hour();
-            local party = AshitaCore:GetMemoryManager():GetParty();
+            local party = host.party;
             local hp_per = party:GetMemberHPPercent(0);
             local mode_names = { [0] = "Mixed", [1] = "Solo", [2] = "Party" };
             print(chat.header('ZoneMusic'):append(chat.message(string.format(
@@ -6795,8 +6786,7 @@ ashita.events.register('command', 'bard_cmd', function (e)
             return;
         end
         if (#args > 1 and args[2] == 'fade') then
-            music_config.enable_fade = not music_config.enable_fade;
-            gui_state.use_fade[1] = music_config.enable_fade;
+            jukebox.set_fade_enabled(not music_config.enable_fade);
             print(chat.header('ZoneMusic'):append(chat.success('Fade: ' .. (music_config.enable_fade and 'ON' or 'OFF'))));
             return;
         end
@@ -6804,12 +6794,13 @@ ashita.events.register('command', 'bard_cmd', function (e)
     end
 end);
 
-ashita.events.register('unload', 'bard_cleanup', function ()
+host.register('unload', 'bard_cleanup', function ()
     -- Save all settings using the proper function
     pcall(save_settings);
     
     -- Give the client its Mog House music slot back.
     pcall(jukebox.mh_release);
+    pcall(jukebox.release_owned_engine);
 
     -- Stop music instantly (no fade on unload)
     pcall(jukebox.stop, false);
