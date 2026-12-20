@@ -1,3 +1,7 @@
+# 2.0.7 · VanaCore
+
+Open /zm → Settings → Status → Background audio. Follow VanaCore uses the client background sound setting by default. Choose Always play, Mute, Pause or Reduce volume. Mute keeps time advancing. Pause holds playback until focus returns. Reduce volume uses a percentage of the current level. Focus fade ranges from 0 (instant) to 3000 ms. Save settings for your character. Native audio is unchanged.
+
 # Changelog
 
 ## 2.0.6 — 2026-12-02

@@ -1,6 +1,6 @@
 addon.name      = 'ZoneMusic';
 addon.author    = 'MoonRise (Eldorin)';
-addon.version   = '2.0.6';
+addon.version   = '2.0.7';
 addon.desc      = 'Dynamic Zone Themes and Battle Themes /zm for gui';
 addon.link      = '';
 
@@ -87,6 +87,10 @@ local default_settings = T{
     fade_duration = 1.5,  -- seconds
     
     -- Ducking settings
+    force_focus_mute = false, -- migrate the first 2.0.7 test build
+    background_mode = 0,
+    background_percent = 25,
+    background_fade_ms = 0,
     enable_duck = true,
     duck_percent = 35,     -- Duck to 35% of normal volume
     duck_fade_speed = 0.3, -- How fast to duck (seconds)
@@ -186,6 +190,11 @@ function jukebox.sanitize_settings(cfg)
     num('fade_duration', 0.1, 10, 1.5);
     num('duck_percent', 0, 100, 35);
     num('battle_resume_window', 10, 600, 60);
+    num('background_mode', 0, 4, 0);
+    num('background_percent', 0, 100, 25);
+    num('background_fade_ms', 0, 3000, 0);
+    cfg.background_mode = cfg.force_focus_mute == true and 2 or math.floor(cfg.background_mode);
+    cfg.force_focus_mute = false;
     num('battle_mode', 0, 2, 0);
     num('ui_scale', jukebox.UI_SCALE_MIN, jukebox.UI_SCALE_MAX, 100);
     for _, key in ipairs({ 'enabled', 'enable_battle', 'enable_lowhp', 'enable_fade', 'enable_duck' }) do
@@ -306,6 +315,8 @@ local gui_state = {
     fade_dur = { math.floor((music_config.fade_duration or 1.5) * 10) },
     
     -- Ducking settings
+    background_percent = { music_config.background_percent },
+    background_fade_ms = { music_config.background_fade_ms },
     use_duck = { music_config.enable_duck ~= false },
     duck_pct = { music_config.duck_percent or 35 },
     
@@ -342,6 +353,8 @@ settings.register('settings', 'zonemusic_settings_update', function(new_settings
     gui_state.volume[1] = math.floor((music_config.volume or 500) / 10);
     gui_state.use_fade[1] = music_config.enable_fade ~= false;
     gui_state.fade_dur[1] = math.floor((music_config.fade_duration or 1.5) * 10);
+    gui_state.background_percent[1] = music_config.background_percent;
+    gui_state.background_fade_ms[1] = music_config.background_fade_ms;
     gui_state.use_duck[1] = music_config.enable_duck ~= false;
     gui_state.duck_pct[1] = music_config.duck_percent or 35;
     gui_state.battle_dynamic[1] = music_config.battle_dynamic or false;
@@ -2768,6 +2781,120 @@ local idle_replay = {
 local mci_owned_before_event = false;
 
 
+-- Keep the output gate separate from fades, pause state and voice ducking.
+function jukebox.background_audio()
+    local cfg = vana and vana.config;
+    if not cfg then return false; end
+    local value = cfg.game and cfg.game('0035');
+    if value == nil or value == '' then
+        value = cfg.get('ffxi', 'sound.background', '0');
+    end
+    return tonumber(value) == 1 or value == true;
+end
+
+function jukebox.focused()
+    if vana and vana.system and vana.system.focused then
+        return vana.system.focused();
+    end
+    local game = ffi.cast('uintptr_t', AshitaCore:GetProperties():GetFinalFantasyHwnd());
+    return game == 0 or game == ffi.cast('uintptr_t', AshitaCore:GetForegroundWindow());
+end
+
+jukebox.background_gain = 1;
+jukebox.held = {};
+jukebox.background_modes = { 'Follow VanaCore', 'Always play', 'Mute', 'Pause', 'Reduce volume' };
+
+function jukebox.background_controls(width)
+    imgui.Text('Background audio');
+    imgui.SetNextItemWidth(math.min(width - 12, 300));
+    if imgui.BeginCombo('##zm_background', jukebox.background_modes[music_config.background_mode + 1]) then
+        for i, label in ipairs(jukebox.background_modes) do
+            if imgui.Selectable(label, music_config.background_mode == i - 1) then
+                music_config.background_mode = i - 1;
+            end
+        end
+        imgui.EndCombo();
+    end
+    if music_config.background_mode == 4 then
+        imgui.Text('Percent of normal volume');
+        imgui.SetNextItemWidth(math.min(width - 12, 300));
+        if imgui.SliderInt('##zm_background_pct', gui_state.background_percent, 0, 100) then
+            music_config.background_percent = gui_state.background_percent[1];
+        end
+    end
+    if music_config.background_mode ~= 1 then
+        imgui.Text('Focus fade (ms, 0 = instant)');
+        imgui.SetNextItemWidth(math.min(width - 12, 300));
+        if imgui.SliderInt('##zm_background_fade', gui_state.background_fade_ms, 0, 3000) then
+            music_config.background_fade_ms = gui_state.background_fade_ms[1];
+        end
+    end
+    imgui.Spacing();
+end
+
+-- Only resume devices paused here. A game or preview pause takes ownership.
+function jukebox.hold(alias)
+    if not jukebox.held[alias] and winmm.mciSendStringA('pause ' .. alias, nil, 0, nil) == 0 then
+        jukebox.held[alias] = true;
+    end
+end
+
+function jukebox.transport(cmd, buf, size, cb)
+    local op, alias = cmd:match('^(%a+) (%S+)');
+    if op == 'pause' and jukebox.held[alias] then
+        jukebox.held[alias] = nil;
+        return 0;
+    end
+    local result = winmm.mciSendStringA(cmd, buf, size, cb);
+    if result == 0 then
+        if op == 'play' or op == 'resume' then
+            jukebox.held[alias] = nil;
+            if jukebox.holding then jukebox.hold(alias); end
+        elseif op == 'stop' or op == 'close' or op == 'seek' then
+            jukebox.held[alias] = nil;
+        end
+    end
+    return result;
+end
+
+function jukebox.update_focus()
+    local mode = music_config.background_mode;
+    local now = os.time();
+    if mode == 0 and jukebox.focus_time ~= now then
+        jukebox.focus_time = now;
+        local ok, enabled = pcall(jukebox.background_audio);
+        jukebox.allow_background = ok and enabled;
+    end
+    local target = 1;
+    if mode ~= 1 and (mode ~= 0 or not jukebox.allow_background) then
+        local ok, focused = pcall(jukebox.focused);
+        if ok and focused == false then
+            target = mode == 4 and music_config.background_percent / 100 or 0;
+        end
+    end
+    local t = os.clock();
+    local ms = music_config.background_fade_ms;
+    if target ~= jukebox.gain_target or ms ~= jukebox.fade_ms then
+        jukebox.gain_target, jukebox.fade_ms = target, ms;
+        jukebox.gain_start, jukebox.gain_time = jukebox.background_gain, t;
+    end
+    local fraction = ms == 0 and 1 or math.min(1, math.max(0, (t - jukebox.gain_time) * 1000 / ms));
+    jukebox.background_gain = fraction == 1 and target or
+        jukebox.gain_start + (target - jukebox.gain_start) * fraction;
+    jukebox.holding = mode == 3 and target == 0 and jukebox.background_gain == 0;
+    if jukebox.holding then
+        if zone_is_playing and not zone_is_paused and not idle_replay.pending then jukebox.hold(zone_alias); end
+        if battle_is_playing then jukebox.hold(battle_alias); end
+        if jukebox.active and not jukebox.paused then jukebox.hold(jukebox.alias); end
+    else
+        for alias in pairs(jukebox.held) do
+            if winmm.mciSendStringA('resume ' .. alias, nil, 0, nil) == 0 then
+                jukebox.held[alias] = nil;
+            end
+        end
+    end
+end
+
 -- Set volume directly on an alias
 local function set_volume(alias, vol)
     -- Clamp to valid MCI range. CRITICAL: MCI's `setaudio volume` accepts
@@ -2777,7 +2904,7 @@ local function set_volume(alias, vol)
     -- quieter than file loudness suggested. music_config.volume is stored
     -- on the 0-1000 scale internally (GUI slider 0-100 multiplied by 10
     -- on save), so the upper bound here MUST be 1000.
-    local int_vol = math.floor(vol);
+    local int_vol = math.floor(vol * jukebox.background_gain);
     if (int_vol < 0) then int_vol = 0; end
     if (int_vol > 1000) then int_vol = 1000; end
 
@@ -2839,8 +2966,8 @@ end
 -- Instant stop (no fade) - internal use
 local function stop_zone_music_instant()
     if (zone_is_playing or zone_is_paused or idle_replay.pending) then
-        winmm.mciSendStringA("stop " .. zone_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        jukebox.transport("stop " .. zone_alias, nil, 0, nil);
+        jukebox.transport("close " .. zone_alias, nil, 0, nil);
         clear_idle_replay();
         zone_is_playing = false;
         zone_is_paused = false;
@@ -2860,8 +2987,8 @@ end
 
 local function stop_battle_music_instant()
     if (battle_is_playing) then
-        winmm.mciSendStringA("stop " .. battle_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        jukebox.transport("stop " .. battle_alias, nil, 0, nil);
+        jukebox.transport("close " .. battle_alias, nil, 0, nil);
         battle_is_playing = false;
         battle_current_vol = 0;
         battle_target_vol = 0;
@@ -2941,7 +3068,7 @@ local function pause_zone_music()
             zone_fading = true;
             -- We'll pause when fade completes (handled in update_fades)
         else
-            winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+            jukebox.transport("pause " .. zone_alias, nil, 0, nil);
             zone_is_playing = false;
             zone_is_paused = true;
         end
@@ -2953,7 +3080,7 @@ end
 -- Resume still fades back in via resume_zone_music().
 local function pause_zone_music_fast()
     if (zone_is_playing) then
-        winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+        jukebox.transport("pause " .. zone_alias, nil, 0, nil);
         zone_is_playing = false;
         zone_is_paused = true;
         zone_fading = false;
@@ -3071,7 +3198,7 @@ local function resume_zone_music()
         -- Don't resume if we're pending stop
         if (pending_zone_stop) then return; end
         
-        winmm.mciSendStringA("resume " .. zone_alias, nil, 0, nil);
+        jukebox.transport("resume " .. zone_alias, nil, 0, nil);
         zone_is_paused = false;
         zone_is_playing = true;
         
@@ -3092,7 +3219,7 @@ end
 local function resume_zone_music_fast()
     if (zone_is_paused) then
         if (pending_zone_stop) then return; end
-        winmm.mciSendStringA("resume " .. zone_alias, nil, 0, nil);
+        jukebox.transport("resume " .. zone_alias, nil, 0, nil);
         zone_is_paused = false;
         zone_is_playing = true;
         zone_current_vol = music_config.volume;
@@ -3461,8 +3588,8 @@ local function play_zone_music(track)
     
     -- Close any existing zone music first
     if (zone_is_playing or zone_is_paused) then
-        winmm.mciSendStringA("stop " .. zone_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        jukebox.transport("stop " .. zone_alias, nil, 0, nil);
+        jukebox.transport("close " .. zone_alias, nil, 0, nil);
         zone_is_playing = false;
         zone_is_paused = false;
         zone_fading = false;
@@ -3484,7 +3611,7 @@ local function play_zone_music(track)
     local mci_type = get_mci_type(resolved_track);
     
     local open_cmd = string.format('open "%s" type %s alias %s', path, mci_type, zone_alias);
-    local result = winmm.mciSendStringA(open_cmd, nil, 0, nil);
+    local result = jukebox.transport(open_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Zone music could not open ' .. resolved_track .. ': ' .. jukebox.mci_error(result))));
@@ -3499,11 +3626,11 @@ local function play_zone_music(track)
     local play_cmd = string.format(
         (get_idle_replay_delay() > 0) and 'play %s' or 'play %s repeat',
         zone_alias);
-    result = winmm.mciSendStringA(play_cmd, nil, 0, nil);
+    result = jukebox.transport(play_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Zone music could not play ' .. resolved_track .. ': ' .. jukebox.mci_error(result))));
-        winmm.mciSendStringA("close " .. zone_alias, nil, 0, nil);
+        jukebox.transport("close " .. zone_alias, nil, 0, nil);
         return;
     end
     
@@ -3528,7 +3655,7 @@ local function update_idle_replay()
         return;
     end
 
-    if (get_mci_mode(zone_alias) == 'stopped') then
+    if (not jukebox.held[zone_alias] and get_mci_mode(zone_alias) == 'stopped') then
         zone_is_playing = false;
         idle_replay.pending = true;
         idle_replay.track = current_zone_track;
@@ -3539,9 +3666,9 @@ end
 local function restart_idle_music()
     if (not idle_replay.pending) then return false; end
 
-    local result = winmm.mciSendStringA('seek ' .. zone_alias .. ' to start', nil, 0, nil);
+    local result = jukebox.transport('seek ' .. zone_alias .. ' to start', nil, 0, nil);
     if (result == 0) then
-        result = winmm.mciSendStringA('play ' .. zone_alias, nil, 0, nil);
+        result = jukebox.transport('play ' .. zone_alias, nil, 0, nil);
     end
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Idle replay failed! Error: ' .. result)));
@@ -3567,8 +3694,8 @@ local function play_battle_music(track)
     
     -- Close any existing battle music first
     if (battle_is_playing) then
-        winmm.mciSendStringA("stop " .. battle_alias, nil, 0, nil);
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        jukebox.transport("stop " .. battle_alias, nil, 0, nil);
+        jukebox.transport("close " .. battle_alias, nil, 0, nil);
         battle_is_playing = false;
         battle_fading = false;
     end
@@ -3594,7 +3721,7 @@ local function play_battle_music(track)
     local mci_type = get_mci_type(resolved_track);
     
     local open_cmd = string.format('open "%s" type %s alias %s', path, mci_type, battle_alias);
-    local result = winmm.mciSendStringA(open_cmd, nil, 0, nil);
+    local result = jukebox.transport(open_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Battle music open failed! Error: ' .. result)));
@@ -3607,11 +3734,11 @@ local function play_battle_music(track)
     battle_current_vol = start_vol;
     
     local play_cmd = string.format('play %s repeat', battle_alias);
-    result = winmm.mciSendStringA(play_cmd, nil, 0, nil);
+    result = jukebox.transport(play_cmd, nil, 0, nil);
     
     if (result ~= 0) then
         print(chat.header('ZoneMusic'):append(chat.error('Battle music play failed! Error: ' .. result)));
-        winmm.mciSendStringA("close " .. battle_alias, nil, 0, nil);
+        jukebox.transport("close " .. battle_alias, nil, 0, nil);
         return;
     end
     
@@ -3804,7 +3931,7 @@ local function update_fades()
                     stop_zone_music_instant();
                 elseif (zone_target_vol == 0 and zone_is_playing) then
                     -- Pause after fade out
-                    winmm.mciSendStringA("pause " .. zone_alias, nil, 0, nil);
+                    jukebox.transport("pause " .. zone_alias, nil, 0, nil);
                     zone_is_playing = false;
                     zone_is_paused = true;
                 end
@@ -4611,6 +4738,7 @@ local function render_settings_page(page, CONTENT_W)
         imgui.TextColored({0.5,1.0,0.5,1.0}, string.format('%d%%', gui_state.volume[1]));
 
         imgui.Spacing();
+        jukebox.background_controls(CONTENT_W);
         zm_section('Current State');
         imgui.TextColored({0.7,0.7,0.7,1.0}, current_state);
 
@@ -5406,10 +5534,10 @@ end
 
 function jukebox.mci(cmd, want_reply)
     if (not want_reply) then
-        return winmm.mciSendStringA(cmd, nil, 0, nil);
+        return jukebox.transport(cmd, nil, 0, nil);
     end
     local buf = ffi.new('char[64]');
-    if (winmm.mciSendStringA(cmd, buf, 64, nil) ~= 0) then return nil; end
+    if (jukebox.transport(cmd, buf, 64, nil) ~= 0) then return nil; end
     return ffi.string(buf);
 end
 
@@ -5781,7 +5909,7 @@ function jukebox.tick()
 
     -- A paused (or paused-then-seeked) device reports stopped too; only an
     -- unpaused stop is the end of the track.
-    if (jukebox.paused) then return; end
+    if (jukebox.paused or jukebox.held[jukebox.alias]) then return; end
     local mode = jukebox.mci('status ' .. jukebox.alias .. ' mode', true);
     if (mode == nil or string.lower(mode) == 'stopped') then
         jukebox.finished();
@@ -5863,6 +5991,7 @@ jukebox.ui = {
 -- 7. Loops
 local timer = 0;
 ashita.events.register('d3d_present', 'bard_music_tick', function ()
+    jukebox.guard('background audio', jukebox.update_focus);
     local ok, leaving_event = pcall(jukebox.shadow_event_exit);
     if (not ok) then
         jukebox.report_error('event exit', leaving_event);
