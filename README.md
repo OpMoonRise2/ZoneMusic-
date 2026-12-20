@@ -1,24 +1,39 @@
-# ZoneMusic
+# ZoneMusic 2.0.7
 
-Dynamic zone and battle music for Ashita v4. Version **2.0.7**.
+Dynamic zone and battle music for Ashita v4, VanaCore and Windower 4.
 
-## Editions
+**Released for all three editions.** All three passed in-game tests for losing and regaining window focus. Thanks to @vizgaruv for reporting [issue #16](https://github.com/OpMoonRise2/ZoneMusic-/issues/16).
 
-This branch is the **Ashita v4** edition. Download the addon ZIP from [Releases](https://github.com/OpMoonRise2/ZoneMusic-/releases), not the source code archive.
+## Download 2.0.7
 
-| Edition | Branch | Install into |
+Choose the ZIP for your client. Unload ZoneMusic and extract the ZIP into the client root folder. Keep your existing sounds and character settings.
+
+| Edition | Download | Source and setup |
 | --- | --- | --- |
-| Ashita v4 | [`main`](https://github.com/OpMoonRise2/ZoneMusic-/tree/main) | `<Ashita>\addons\zonemusic\` |
-| VanaCore (CatsEyeXI) | [`vanacore`](https://github.com/OpMoonRise2/ZoneMusic-/tree/vanacore) | `<VanaCore>\addons\ashita\zonemusic\` |
-| Windower 4 | [`windower4`](https://github.com/OpMoonRise2/ZoneMusic-/tree/windower4) | `<Windower>\addons\zonemusic\` |
+| Ashita v4 | [Ashita ZIP](https://github.com/OpMoonRise2/ZoneMusic-/releases/download/v2.0.7-ashita/ZoneMusic-2.0.7-ashita-addon.zip) | [`main`](https://github.com/OpMoonRise2/ZoneMusic-/tree/main#download-and-install) |
+| VanaCore (CatsEyeXI) | [VanaCore ZIP](https://github.com/OpMoonRise2/ZoneMusic-/releases/download/v2.0.7-vanacore/ZoneMusic-2.0.7-vanacore-addon.zip) | [`vanacore`](https://github.com/OpMoonRise2/ZoneMusic-/tree/vanacore#download-and-install) |
+| Windower 4 | [Windower ZIP](https://github.com/OpMoonRise2/ZoneMusic-/releases/download/v2.0.7-windower4/ZoneMusic-2.0.7-windower4-addon.zip) | [`windower4`](https://github.com/OpMoonRise2/ZoneMusic-/tree/windower4#download-and-install) |
 
 ## Background audio
 
-Open /zm → Settings → Status → Background audio. Always play preserves the default behavior. Choose Always play, Mute, Pause or Reduce volume. Mute keeps time advancing. Pause holds playback until focus returns. Reduce volume uses a percentage of the current level. Focus fade ranges from 0 (instant) to 3000 ms. Save settings for your character. Native audio is unchanged.
+Open `/zm` → **Settings → Status → Background audio**. Choose a mode and click **Save settings** for your character.
+
+**Follow VanaCore** is the default on VanaCore. It follows the client's background sound setting. Ashita and Windower default to **Always play**.
+
+| Mode on all editions | When the game loses focus |
+| --- | --- |
+| Always play | Music continues at normal volume. |
+| Mute | Music continues silently and becomes audible again when you return. |
+| Pause | Music stops advancing and resumes from the same position when you return. |
+| Reduce volume | Music plays at the percentage you choose and returns to normal volume on focus. |
+
+Set **Focus fade** from 0 (instant) to 3,000 ms. These controls affect only ZoneMusic. Native game audio stays under client control.
 
 ## Download and install
 
-Download [ZoneMusic-2.0.7-ashita-addon.zip](https://github.com/OpMoonRise2/ZoneMusic-/releases/download/v2.0.7-ashita/ZoneMusic-2.0.7-ashita-addon.zip). Unload ZoneMusic, then extract the ZIP into your Ashita v4 root folder. Keep your existing sounds and character settings. Load `/load ZMHelper`, then `/addon load zonemusic`. Open settings with `/zm`; use `/zm doctor` for installation checks. If the window text is too small, use Settings > Text size or `/zm textsize 140`. Zone names follow the client's language; `/zm names english` or `/zm names japanese` picks one. ZMHelper is required. Without it, cutscene music can play over the field music. Add `/load ZMHelper` to your Ashita boot script so it loads every time. See its [source and build instructions](helper/README.md).
+### Ashita v4
+
+Load `/load ZMHelper`, then `/addon load zonemusic`. Open settings with `/zm`; use `/zm doctor` for installation checks. If the window text is too small, use Settings > Text size or `/zm textsize 140`. Zone names follow the client's language; `/zm names english` or `/zm names japanese` picks one. ZMHelper is required. Without it, cutscene music can play over the field music. Add `/load ZMHelper` to your Ashita boot script so it loads every time. See its [source and build instructions](helper/README.md).
 
 
 
