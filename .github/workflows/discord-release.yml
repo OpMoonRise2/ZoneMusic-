@@ -1,0 +1,35 @@
+name: Post release to Discord
+
+# Posts to #announcements when a release is published. Drafts, edits,
+# prereleases, commits and issues don't post.
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  post:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post to Discord
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::The DISCORD_RELEASE_WEBHOOK secret isn't set, so nothing was posted."
+            exit 1
+          fi
+          jq '. as $e | {
+            allowed_mentions: { parse: [] },
+            embeds: [{
+              title: ((.release.name // "") | if . == "" then "\($e.repository.name) \($e.release.tag_name)" else . end | .[0:256]),
+              url: .release.html_url,
+              description: ((.release.body // "") | gsub("\r"; "") | if length > 1500 then .[0:1500] + "…" else . end),
+              color: 3447003,
+              timestamp: .release.published_at
+            }]
+          }' "$GITHUB_EVENT_PATH" > payload.json
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -H "Content-Type: application/json" -d @payload.json "$WEBHOOK_URL"
